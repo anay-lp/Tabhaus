@@ -28,6 +28,24 @@ Open it and a setup window walks you through the two steps: a model, and adding 
 
 To build from source instead, follow the steps below.
 
+## How is Tabhaus different?
+
+- **From Comet, Perplexity and other cloud agents:** the model runs on your computer. Pages you visit, your history and your memory are not sent to anyone's servers.
+- **From BrowserOS and other agent browsers:** Tabhaus is not a new browser. It is an extension in the Edge or Chrome you already use, with your bookmarks, extensions and sign-ins.
+- **From Nanobrowser and other agent extensions:** the work happens in a local service, not inside the extension, so it can keep memory, run schedules, and run scripts in a sandbox. Anything that sends, submits, buys or deletes waits for your approval.
+
+## FAQ
+
+**Does anything leave my computer?** Only the requests to the websites you ask it to visit, and to a cloud model if you choose to configure one.
+
+**Which model should I use?** Gemma 4 26B (`gemma4:26b-a4b-it-qat` in Ollama) plans well on a Mac or PC with 24 GB of memory or more. Smaller models handle short tasks but stall on long ones. Please share what works for you in a model report issue.
+
+**Can a web page take over the agent (prompt injection)?** Page text is treated as data, and instructions aimed at the agent are removed before the model sees them. Actions that send, submit, buy or delete still need your approval. This reduces the risk; no defence against prompt injection is complete.
+
+**Why does the browser show "started debugging this browser"?** That is how the extension drives a tab. The bar stays while a task runs, so you always know when the agent is in control.
+
+**Why does my computer warn about the installer?** The builds are not code-signed yet. See [Download](#download) for how to open them.
+
 ## How it works
 
 ```
@@ -137,7 +155,7 @@ The connector points at this folder. If you move or re-clone it, run step 2 agai
 - **Homework.** On graded sites (WebAssign, Gradescope, quiz attempts) the agent explains and checks; it never types into answer boxes or submits.
 - **Untrusted pages.** Page text is treated as data. Instructions aimed at the agent inside a page are blanked before the model sees them.
 - **Script sandbox.** Code the agent writes runs in its own workspace, with no network and no access to your files unless you approve a folder. macOS uses its built-in sandbox and Linux uses bubblewrap. **On Windows, scripts are turned off** until there is a sandbox there, and on Linux without bubblewrap they are off too: the agent says so instead of running code unprotected.
-- **Your data stays local.** Settings, history, memory and saved passwords live in the app's data folder: `~/Library/Application Support/agent-browser/` on macOS, `%APPDATA%\agent-browser\` on Windows, `~/.config/agent-browser/` on Linux. Saved passwords are stored as plain JSON there (see Limitations).
+- **Your data stays local.** Settings, history, memory and saved passwords live in the app's data folder: `~/Library/Application Support/agent-browser/` on macOS, `%APPDATA%\agent-browser\` on Windows, `~/.config/agent-browser/` on Linux. Saved passwords are encrypted with your operating system's credential store: Keychain on macOS, DPAPI on Windows, and the Secret Service (GNOME Keyring or KWallet) on Linux. On a Linux desktop with no keyring running they are stored unencrypted, so install one if you save passwords.
 
 ## Development
 
@@ -173,7 +191,7 @@ Code identifiers still use the project's old name (`agent-browser`, `window.agen
 ## Limitations
 
 - **Windows and Linux are newer.** The automated tests run on all three, but day-to-day use has mostly been on macOS. On Windows the agent cannot run scripts (no sandbox yet). Importing saved passwords from Edge or Chrome, and reading old `.doc` and `.rtf` resumes, work only on macOS; use PDF or `.docx` elsewhere. "Sign in with Chrome" needs Google Chrome itself installed.
-- **Passwords are not encrypted at rest.** Imported or saved passwords are plain JSON in the app's data folder. Don't import a password manager you care about until this is fixed.
+- **Linux without a keyring stores passwords unencrypted.** Encryption needs GNOME Keyring, KWallet or another Secret Service provider; most desktop installs have one.
 - **Small models plan poorly.** Under ~8B parameters, multi-step tasks often stall.
 - Some features (LinkedIn Easy Apply, course-site crawling) are tuned to specific sites and break when those sites change.
 

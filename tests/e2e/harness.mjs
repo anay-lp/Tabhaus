@@ -478,7 +478,8 @@ export async function launch({ site, model, env = {}, settings, seed, headless =
   }
   seed?.(userData);
   const app = await _electron.launch({
-    args: headless ? [ROOT, '--headless'] : [ROOT],
+    // Password encryption without prompts: a mock keychain on macOS; on Linux CI there is no keyring, so use Chromium's basic store.
+    args: [ROOT, ...(headless ? ['--headless'] : []), ...({ darwin: ['--use-mock-keychain'], linux: ['--password-store=basic'] }[process.platform] ?? [])],
     cwd: ROOT,
     env: {
       ...process.env,
