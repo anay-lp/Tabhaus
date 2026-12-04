@@ -110,7 +110,7 @@ function Panel() {
     <div className="h-screen flex flex-col bg-bg text-ink font-sans">
       {connected === false && (
         <p role="alert" className="px-3 py-2.5 text-[12.5px] leading-relaxed border-b border-line bg-warn-soft text-warn">
-          Start Ingle's local service on this computer. It does the thinking for this panel. I try to start it for you; if it does not appear, run npm start in the Ingle folder.
+          Start Tabhaus's local service on this computer. It does the thinking for this panel. I try to start it for you; if it does not appear, run npm start in the Tabhaus folder.
         </p>
       )}
       <div className="flex-1 min-h-0 flex">

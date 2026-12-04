@@ -219,7 +219,7 @@ test('models: Ollama models without Ollama running, GGUF files dropped in, and t
   big(path.join(drop, 'mmproj-Qwen3.gguf'));
   big(path.join(drop, 'Big-00002-of-00003.gguf'));
   fs.writeFileSync(path.join(drop, 'tiny.gguf'), 'x');
-  const names = (await discovery.findGgufs(userData)).filter((g) => g.source === 'Ingle models folder').map((g) => g.name);
+  const names = (await discovery.findGgufs(userData)).filter((g) => g.source === 'Tabhaus models folder').map((g) => g.name);
   assert.deepEqual(names, ['Qwen3-8B-Q4_K_M.gguf']);
 
   assert.equal(discovery.pickBestModel(['nomic-embed-text:latest', 'llama3.2:3b', 'qwen3:8b', 'qwen3:32b'], 16), 'qwen3:8b');

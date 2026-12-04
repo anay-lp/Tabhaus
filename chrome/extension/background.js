@@ -1,4 +1,4 @@
-// Thin bridge: the agent lives in the Ingle app. The debugger attaches only while a task runs,
+// Thin bridge: the agent lives in the Tabhaus app. The debugger attaches only while a task runs,
 // and the browser shows its own "started debugging this browser" bar the whole time.
 let port = null;
 let connected = false;
@@ -107,7 +107,7 @@ chrome.runtime.onConnect.addListener((p) => {
     setTimeout(() => {
       if (!held.includes(h)) return;
       held = held.filter((x) => x !== h);
-      p.postMessage({ event: 'reply', id: m.rpc, error: 'Ingle's local service did not start. Run "npm start" in your Ingle folder, then try again.' });
+      p.postMessage({ event: 'reply', id: m.rpc, error: "Tabhaus's local service did not start. Run 'npm start' in your Tabhaus folder, then try again." });
     }, 60_000);
   });
   p.onDisconnect.addListener(() => panels.delete(p));

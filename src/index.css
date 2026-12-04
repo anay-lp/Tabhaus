@@ -3,10 +3,10 @@
 @tailwind utilities;
 
 :root {
-  /* Solid neutral surfaces, ink as the primary action, the logo's ember as the only colour. */
+  /* Solid neutral surfaces, ink as the primary action, the logo's blue as the only colour (--ember is its old name). */
   --bg: #111110; --panel: #181817; --raise: #222220; --line: rgba(255, 255, 255, 0.08);
   --ink: #ededeb; --mute: #8e8d88; --accent: #ededeb; --accent-ink: #111110; --accent-soft: rgba(255, 255, 255, 0.07);
-  --ember: #eaa23f;
+  --ember: #6b95ff;
   --ok: #7cc49a; --warn: #e5b45c; --warn-soft: rgba(229, 180, 92, 0.12); --bad: #ee8a80;
   --chrome: #0b0b0a;
   color-scheme: dark;
@@ -14,7 +14,7 @@
 html.light {
   --bg: #fafaf9; --panel: #ffffff; --raise: #f1f1ef; --line: rgba(24, 24, 20, 0.1);
   --ink: #1b1b19; --mute: #6c6b66; --accent: #1b1b19; --accent-ink: #ffffff; --accent-soft: rgba(24, 24, 20, 0.06);
-  --ember: #b9690c;
+  --ember: #2f6bff;
   --ok: #1d7a4c; --warn: #8a5a00; --warn-soft: rgba(200, 140, 0, 0.12); --bad: #b3261e;
   --chrome: #ececea;
   color-scheme: light;

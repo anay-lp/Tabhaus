@@ -1,6 +1,6 @@
 ---
 name: Model report
-about: Tell us how a local model did with Ingle
+about: Tell us how a local model did with Tabhaus
 labels: model-report
 ---
 

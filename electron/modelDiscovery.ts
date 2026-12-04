@@ -5,7 +5,7 @@ import path from 'node:path';
 /**
  * Finds models already on this computer so nobody has to type a model name: models Ollama has pulled
  * (even while Ollama is not running), and GGUF files from LM Studio, Jan, GPT4All, the Hugging Face cache,
- * Downloads, and Ingle's own drop-in folder.
+ * Downloads, and Tabhaus's own drop-in folder.
  */
 
 export interface FoundGguf {
@@ -24,7 +24,7 @@ export interface Discovery {
 const MIN_GGUF_BYTES = 50_000_000; // smaller files are tokenizers, adapters or test fixtures
 const SKIP_GGUF = /mmproj|embed|bge-|rerank|whisper|vocab|lora/i;
 
-/** Ingle's "drop your model here" folder. */
+/** Tabhaus's "drop your model here" folder. */
 export function dropFolder(userData: string): string {
   return path.join(userData, 'models');
 }
@@ -36,10 +36,10 @@ export async function ensureDropFolder(userData: string): Promise<string> {
   await fs
     .writeFile(
       readme,
-      'Drop a .gguf model file into this folder and Ingle will use it automatically.\n\n' +
+      'Drop a .gguf model file into this folder and Tabhaus will use it automatically.\n\n' +
         'You can download GGUF models from huggingface.co (search for "GGUF"). A 4-bit model of 4 to 12 billion\n' +
         'parameters is a good start for most computers. If you use Ollama or LM Studio, you do not need this folder:\n' +
-        'Ingle finds their models by itself.\n',
+        'Tabhaus finds their models by itself.\n',
       { flag: 'wx' }
     )
     .catch(() => {});
@@ -54,8 +54,8 @@ export function ggufLocations(userData: string, home = os.homedir(), platform = 
   const share = env.XDG_DATA_HOME || path.join(home, '.local', 'share');
   const cache = env.XDG_CACHE_HOME || path.join(home, '.cache');
   const list: Array<[string, string, number]> = [
-    [dropFolder(userData), 'Ingle models folder', 3],
-    [path.resolve(__dirname, '..', 'models'), 'Ingle models folder', 2],
+    [dropFolder(userData), 'Tabhaus models folder', 3],
+    [path.resolve(__dirname, '..', 'models'), 'Tabhaus models folder', 2],
     [path.join(home, '.lmstudio', 'models'), 'LM Studio', 4],
     [path.join(cache, 'lm-studio', 'models'), 'LM Studio', 4],
     [path.join(env.HF_HOME || path.join(cache, 'huggingface'), 'hub'), 'Hugging Face', 5],
@@ -63,7 +63,7 @@ export function ggufLocations(userData: string, home = os.homedir(), platform = 
     [path.join(home, 'Downloads'), 'Downloads', 2],
     [path.join(home, 'models'), 'models folder', 3],
   ];
-  if (env.AGENT_BROWSER_MODELS_DIR) list.unshift([env.AGENT_BROWSER_MODELS_DIR, 'Ingle models folder', 3]);
+  if (env.AGENT_BROWSER_MODELS_DIR) list.unshift([env.AGENT_BROWSER_MODELS_DIR, 'Tabhaus models folder', 3]);
   if (platform === 'darwin') {
     list.push([path.join(support, 'Jan', 'data', 'models'), 'Jan', 4], [path.join(support, 'nomic.ai', 'GPT4All'), 'GPT4All', 2]);
   } else if (platform === 'win32') {

@@ -1,5 +1,5 @@
 {
-  "name": "ingle",
+  "name": "tabhaus",
   "version": "0.1.0",
   "description": "A private AI agent for your browser side panel, powered by a local model you choose",
   "main": "dist-electron/main.js",
@@ -45,14 +45,14 @@
     "name": "anay-lp",
     "email": "360429047+anay-lp@users.noreply.github.com"
   },
-  "homepage": "https://github.com/anay-lp/ingle",
+  "homepage": "https://github.com/anay-lp/tabhaus",
   "repository": {
     "type": "git",
-    "url": "https://github.com/anay-lp/ingle.git"
+    "url": "https://github.com/anay-lp/tabhaus.git"
   },
   "build": {
     "appId": "com.anaylp.ingle",
-    "productName": "Ingle",
+    "productName": "Tabhaus",
     "directories": {
       "output": "release"
     },
@@ -98,10 +98,10 @@
       "identity": "-",
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "artifactName": "Ingle-${version}-mac-${arch}.${ext}"
+      "artifactName": "Tabhaus-${version}-mac-${arch}.${ext}"
     },
     "dmg": {
-      "artifactName": "Ingle-${version}-mac-${arch}.${ext}"
+      "artifactName": "Tabhaus-${version}-mac-${arch}.${ext}"
     },
     "win": {
       "target": [
@@ -113,13 +113,13 @@
         }
       ],
       "icon": "assets/icon.png",
-      "artifactName": "Ingle-Setup-${version}.${ext}"
+      "artifactName": "Tabhaus-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": true,
       "perMachine": false,
       "runAfterFinish": true,
-      "artifactName": "Ingle-Setup-${version}.${ext}"
+      "artifactName": "Tabhaus-Setup-${version}.${ext}"
     },
     "linux": {
       "target": [
@@ -139,7 +139,7 @@
       "icon": "assets/icon.png",
       "category": "Utility",
       "maintainer": "anay-lp <360429047+anay-lp@users.noreply.github.com>",
-      "artifactName": "Ingle-${version}-linux-${arch}.${ext}"
+      "artifactName": "Tabhaus-${version}-linux-${arch}.${ext}"
     },
     "deb": {
       "depends": [

@@ -268,5 +268,5 @@ test('the agent runs with no window and no Dock icon', async () => {
 
 test('says so when the app is closed', async () => {
   await a.close();
-  await until(async () => /Open the AgentBrowser app/.test(await text()), 'notice', 10000);
+  await until(async () => /Start Tabhaus's local service/.test(await text()), 'notice', 10000);
 });

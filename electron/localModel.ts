@@ -78,7 +78,7 @@ async function findLocalModelPath(preferredModel?: string): Promise<string> {
   }
   if (fallback) return fallback;
   throw new Error(
-    'No .gguf model file was found. Drop one into Ingle\'s models folder (Settings > AI & Models > Open models folder), or install Ollama.'
+    'No .gguf model file was found. Drop one into Tabhaus\'s models folder (Settings > AI & Models > Open models folder), or install Ollama.'
   );
 }
 

@@ -156,7 +156,7 @@ export interface ModelStatus {
   embedded: string[];
   /** Models found on this computer without any setup. */
   discovered?: { ollama: string[]; ggufs: Array<{ file: string; name: string; sizeBytes: number; source: string }>; dropFolder: string };
-  /** What Ingle uses when the person has not chosen. */
+  /** What Tabhaus uses when the person has not chosen. */
   active?: { baseUrl: string; model: string };
 }
 

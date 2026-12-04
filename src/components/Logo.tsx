@@ -1,20 +1,13 @@
-import React, { useId } from 'react';
+import React from 'react';
 
-/** The Ingle mark (assets/logo.svg): a roof over a glowing ember. */
-export const Logo: React.FC<{ size?: number; className?: string }> = ({ size = 20, className }) => {
-  const id = useId();
-  return (
-    <svg width={size} height={size} viewBox="0 0 128 128" aria-hidden="true" className={className}>
-      <defs>
-        <linearGradient id={`${id}r`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#a9c8ff" /><stop offset="1" stopColor="#4f86f7" /></linearGradient>
-        <radialGradient id={`${id}e`} cx=".5" cy=".42" r=".6"><stop offset="0" stopColor="#ffd98a" /><stop offset="1" stopColor="#ec9f3a" /></radialGradient>
-        <radialGradient id={`${id}g`} cx=".5" cy=".5" r=".5"><stop offset="0" stopColor="#f0bd62" stopOpacity=".35" /><stop offset="1" stopColor="#f0bd62" stopOpacity="0" /></radialGradient>
-      </defs>
-      <rect x="4" y="4" width="120" height="120" rx="28" fill="#12141a" />
-      <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="27.25" fill="none" stroke="#fff" strokeOpacity=".08" strokeWidth="1.5" />
-      <circle cx="64" cy="84" r="30" fill={`url(#${id}g)`} />
-      <path d="M26 70 L64 34 L102 70" fill="none" stroke={`url(#${id}r)`} strokeWidth="16" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="64" cy="84" r="13" fill={`url(#${id}e)`} />
-    </svg>
-  );
-};
+/** The Tabhaus mark (assets/logo.svg): a browser tab shaped like a house, with the agent's cursor inside. */
+export const Logo: React.FC<{ size?: number; className?: string }> = ({ size = 20, className }) => (
+  <svg width={size} height={size} viewBox="0 0 128 128" aria-hidden="true" className={className}>
+    <rect width="128" height="128" rx="28" fill="#2F6BFF" />
+    <path
+      fill="#fff"
+      fillRule="evenodd"
+      d="M14 100 C22 100 26 96 26 88 V60 L64 28 L102 60 V88 C102 96 106 100 114 100 Z M55 54 V88 L63.5 80 L69 92.5 L75 90 L69.5 77.5 L81 77.5 Z"
+    />
+  </svg>
+);

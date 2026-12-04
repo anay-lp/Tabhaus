@@ -83,9 +83,9 @@ interface TabRecord {
 
 // Any OpenAI-compatible server works (Ollama, llama-server, LM Studio, vLLM...). Change it in Settings or with these variables.
 const DEFAULT_SETTINGS: AgentSettings = {
-  baseUrl: process.env.INGLE_BASE_URL || 'http://localhost:11434/v1',
-  apiKey: process.env.INGLE_API_KEY || '',
-  model: process.env.INGLE_MODEL || 'gemma4:26b-a4b-it-qat',
+  baseUrl: process.env.TABHAUS_BASE_URL || 'http://localhost:11434/v1',
+  apiKey: process.env.TABHAUS_API_KEY || '',
+  model: process.env.TABHAUS_MODEL || 'gemma4:26b-a4b-it-qat',
 };
 
 export interface ExtensionRecord {
@@ -206,7 +206,7 @@ let autoPick: { at: number; settings: AgentSettings } | null = null;
  * models first (it starts on demand), then any running local server, then a GGUF file for the built-in engine.
  */
 async function autoSettings(): Promise<AgentSettings> {
-  if (process.env.INGLE_BASE_URL || process.env.INGLE_MODEL || process.env.AGENT_BROWSER_TEST) return DEFAULT_SETTINGS;
+  if (process.env.TABHAUS_BASE_URL || process.env.TABHAUS_MODEL || process.env.AGENT_BROWSER_TEST) return DEFAULT_SETTINGS;
   if (autoPick && Date.now() - autoPick.at < 60_000) return autoPick.settings;
   const settings = await (async (): Promise<AgentSettings> => {
     const [servers, found] = await Promise.all([detectLocalServers(), discoverModels(app.getPath('userData'))]);
@@ -260,7 +260,7 @@ function getTabTitle(url: string, title?: string): string {
   if (url === 'agent://history') return 'History';
   if (url === 'agent://extensions') return 'Extensions';
   if (url === 'agent://passwords') return 'Passwords';
-  if (url === 'agent://ai') return 'Ingle';
+  if (url === 'agent://ai') return 'Tabhaus';
   if (url === 'agent://computer') return 'Computer & Memory';
   if (url === 'agent://performance') return 'Performance';
   if (url === 'agent://about') return 'About';
@@ -949,7 +949,7 @@ async function createSetupWindow(): Promise<void> {
     height: 760,
     minWidth: 420,
     minHeight: 480,
-    title: 'Set up Ingle',
+    title: 'Set up Tabhaus',
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'setupPreload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -994,7 +994,7 @@ async function startEdgeBridge() {
   try {
     if (process.env.AGENT_BROWSER_BRIDGE) installHost({ dir: process.env.AGENT_BROWSER_BRIDGE });
     else {
-      // An installed copy connects every browser it finds: installing Ingle is the deliberate step.
+      // An installed copy connects every browser it finds: installing Tabhaus is the deliberate step.
       const wanted = new Set(app.isPackaged ? installedBrowsers() : []);
       for (const browser of ['edge', 'chrome', 'chromium'] as const) {
         if (wanted.has(browser) || process.argv.includes(`--connect-${browser}`) || hostInstalled(browser)) installHost(browser);
@@ -1067,17 +1067,17 @@ app.whenReady().then(async () => {
     ...(process.platform === 'darwin'
       ? [
           {
-            label: 'Ingle',
+            label: 'Tabhaus',
             submenu: [
-              { role: 'about' as const, label: 'About Ingle' },
+              { role: 'about' as const, label: 'About Tabhaus' },
               { type: 'separator' as const },
               { role: 'services' as const },
               { type: 'separator' as const },
-              { role: 'hide' as const, label: 'Hide Ingle' },
+              { role: 'hide' as const, label: 'Hide Tabhaus' },
               { role: 'hideOthers' as const },
               { role: 'unhide' as const },
               { type: 'separator' as const },
-              { role: 'quit' as const, label: 'Quit Ingle' },
+              { role: 'quit' as const, label: 'Quit Tabhaus' },
             ],
           },
         ]
@@ -1159,7 +1159,7 @@ app.whenReady().then(async () => {
       role: 'help',
       submenu: [
         {
-          label: 'Ingle Help',
+          label: 'Tabhaus Help',
           click: () => createTab('agent://home'),
         },
       ],

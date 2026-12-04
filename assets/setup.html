@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>Set up Ingle</title>
+<title>Set up Tabhaus</title>
 <style>
   :root { color-scheme: light dark; --bg: #faf8f5; --card: #fff; --text: #1d1a17; --muted: #6b645c; --line: #e6e0d8; --accent: #e3702d; --ok: #2f8f4e; }
   @media (prefers-color-scheme: dark) { :root { --bg: #151311; --card: #1f1c19; --text: #f3efe9; --muted: #a39b91; --line: #34302b; --ok: #5cc27e; } }
@@ -33,20 +33,20 @@
 <main>
   <header>
     <img src="logo.svg" alt="">
-    <div><h1>Set up Ingle</h1><p class="sub">Two steps. Everything runs on this computer.</p></div>
+    <div><h1>Set up Tabhaus</h1><p class="sub">Two steps. Everything runs on this computer.</p></div>
   </header>
 
   <section id="model">
     <h2><span class="n">1</span> A local model</h2>
     <p class="status" id="model-status">Looking for models on this computer…</p>
     <div id="model-help" hidden>
-      <p>Ingle needs a model to think with. Either install Ollama (then run <code>ollama pull qwen3:8b</code>), or drop a <code>.gguf</code> model file into the models folder. Ingle finds it by itself.</p>
+      <p>Tabhaus needs a model to think with. Either install Ollama (then run <code>ollama pull qwen3:8b</code>), or drop a <code>.gguf</code> model file into the models folder. Tabhaus finds it by itself.</p>
       <div class="row"><button class="primary" id="get-ollama">Get Ollama</button><button id="models-folder">Open models folder</button></div>
     </div>
   </section>
 
   <section id="ext">
-    <h2><span class="n">2</span> Add Ingle to your browser</h2>
+    <h2><span class="n">2</span> Add Tabhaus to your browser</h2>
     <ol>
       <li>In Edge or Chrome, open <code>edge://extensions</code> or <code>chrome://extensions</code>.</li>
       <li>Turn on <b>Developer mode</b>, then click <b>Load unpacked</b>.</li>
@@ -58,8 +58,8 @@
   </section>
 
   <section>
-    <p>When both steps are done, click the Ingle icon in your browser's toolbar to open the side panel. You can close this window: the panel starts Ingle when it needs it.</p>
-    <div class="row"><button id="open-app">Open the full Ingle window</button></div>
+    <p>When both steps are done, click the Tabhaus icon in your browser's toolbar to open the side panel. You can close this window: the panel starts Tabhaus when it needs it.</p>
+    <div class="row"><button id="open-app">Open the full Tabhaus window</button></div>
   </section>
 </main>
 <script>
