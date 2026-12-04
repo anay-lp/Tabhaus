@@ -58,7 +58,7 @@ llama-server -m /path/to/model.gguf --port 8080 --jinja -c 16384
 ### 2. Install and build
 
 ```bash
-git clone https://github.com/<you>/ingle.git
+git clone https://github.com/anay-lp/ingle.git
 ```
 
 ```bash
