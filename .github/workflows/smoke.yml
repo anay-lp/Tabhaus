@@ -1,0 +1,103 @@
+name: Installer smoke test
+
+# Builds each installer, installs it the way a person would, and runs scripts/smoke-installed.mjs against
+# the installed app: launch, setup window, model found, browser connector, and launch from the extension.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
+      - electron/**
+      - chrome/**
+      - assets/**
+      - scripts/smoke-installed.mjs
+      - .github/workflows/smoke.yml
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run dist
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+      - name: Install silently (per user, no admin)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release\*-Setup-*.exe | Select-Object -First 1
+          Start-Process -Wait -FilePath $setup.FullName -ArgumentList '/S'
+          Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 1 -Filter *.exe | Select-Object -ExpandProperty FullName
+      - name: Smoke test the installed app
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs\tabhaus\*.exe" | Where-Object { $_.Name -notlike 'Uninstall*' } | Select-Object -First 1
+          node scripts/smoke-installed.mjs $exe.FullName windows-exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: smoke-windows, path: smoke-output, if-no-files-found: ignore }
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x64
+          - runner: macos-latest
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Add the Apple-silicon model engine when building on Intel (npm skips it there)
+        if: matrix.arch == 'arm64' && runner.arch != 'ARM64'
+        run: npm install --no-save --force "@node-llama-cpp/mac-arm64-metal@$(node -p "JSON.parse(require('fs').readFileSync('node_modules/node-llama-cpp/package.json','utf8')).version")"
+      - run: npm run build && npx electron-builder --mac dmg --${{ matrix.arch }} --publish never
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+      - name: Install from the .dmg
+        run: |
+          dmg=$(ls release/*-mac-${{ matrix.arch }}.dmg)
+          hdiutil attach "$dmg" -nobrowse -mountpoint /Volumes/installer
+          cp -R /Volumes/installer/*.app /Applications/
+          hdiutil detach /Volumes/installer
+          ls /Applications | grep -i tabhaus
+      - name: Smoke test the installed app
+        run: node scripts/smoke-installed.mjs "$(ls -d /Applications/Tabhaus.app)/Contents/MacOS/Tabhaus" mac-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-mac-${{ matrix.arch }}
+          path: smoke-output
+          if-no-files-found: ignore
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run dist
+      - name: Desktop packages a person would have (FUSE for AppImage, a display)
+        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 xvfb
+      - name: Smoke test the AppImage
+        run: |
+          chmod +x release/*.AppImage
+          xvfb-run -a node scripts/smoke-installed.mjs "$(ls $PWD/release/*.AppImage)" linux-appimage
+      - name: Install the .deb
+        if: always()
+        run: sudo apt-get install -y "$(ls $PWD/release/*.deb)"
+      - name: Smoke test the .deb install
+        if: always()
+        run: xvfb-run -a node scripts/smoke-installed.mjs /opt/Tabhaus/tabhaus linux-deb
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: smoke-linux, path: smoke-output, if-no-files-found: ignore }

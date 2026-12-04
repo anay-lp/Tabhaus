@@ -219,9 +219,29 @@ function writeLauncher(root: string): string {
   }
   const script = path.join(root, 'host.sh');
   const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  const env = `AGENT_BROWSER_SOCKET=${q(socket)}${noLaunch ? ' AGENT_BROWSER_NO_LAUNCH=1' : ''} ELECTRON_RUN_AS_NODE=1`;
+  const appImage = process.env.APPIMAGE;
   fs.writeFileSync(
     script,
-    `#!/bin/sh\nAGENT_BROWSER_SOCKET=${q(socket)}${noLaunch ? ' AGENT_BROWSER_NO_LAUNCH=1' : ''} ELECTRON_RUN_AS_NODE=1 exec ${q(exe)} ${q(hostScript())}\n`,
+    appImage
+      ? // An AppImage's own launcher adds --no-sandbox, which the Node mode rejects ("bad option"). So mount the
+        // AppImage and run the program inside it directly, for as long as the connector runs.
+        [
+          '#!/bin/sh',
+          `export ${env}`,
+          'fifo=$(mktemp -u) && mkfifo "$fifo" || exit 1',
+          `${q(appImage)} --appimage-mount > "$fifo" &`,
+          'mounter=$!',
+          'read -r mountpoint < "$fifo"',
+          'rm -f "$fifo"',
+          // Foreground, so it keeps the browser's stdin; it exits when the browser closes that.
+          `"$mountpoint"/${q(path.basename(process.execPath))} ${q(hostScript())}`,
+          'status=$?',
+          'kill $mounter 2>/dev/null',
+          'exit $status',
+          '',
+        ].join('\n')
+      : `#!/bin/sh\n${env} exec ${q(exe)} ${q(hostScript())}\n`,
     { mode: 0o700 }
   );
   return script;
