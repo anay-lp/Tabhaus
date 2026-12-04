@@ -7,7 +7,8 @@ const http = require('node:http');
 const { execFileSync } = require('node:child_process');
 const D = path.resolve(__dirname, '../../dist-electron');
 const load = (m) => require(path.join(D, m));
-const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ab-unit-')));
+// .native expands Windows short names (RUNNER~1) the way the app's own path checks do.
+const tmp = () => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ab-unit-')));
 
 const { ToolSandbox, describeRisk } = load('toolSandbox.js');
 const docs = load('documents.js');
@@ -22,6 +23,23 @@ const game = load('gameWorkflow.js');
 const engine = load('agentEngine.js');
 const email = load('emailWorkflow.js');
 const mac = process.platform === 'darwin';
+const linux = process.platform === 'linux';
+const win = process.platform === 'win32';
+const zip = load('zip.js');
+const platform = load('platform.js');
+const { launchCommand } = load('mcpClient.js');
+const preflight = load('preflight.js');
+const discovery = load('modelDiscovery.js');
+const bwrapOk = linux && (() => {
+  try {
+    execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-all', 'true'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+// Tests that run scripts need a sandbox: seatbelt on macOS, bubblewrap on Linux. Windows has none yet.
+const scripts = mac || bwrapOk;
 
 test('sandbox: path traversal, siblings, absolute paths and symlinks are all refused', async () => {
   const base = tmp();
@@ -30,20 +48,26 @@ test('sandbox: path traversal, siblings, absolute paths and symlinks are all ref
   fs.mkdirSync(path.join(base, 'ws-evil'));
   const sb = new ToolSandbox(ws);
   await sb.init();
-  fs.symlinkSync('/etc', path.join(ws, 'link'));
+  // A real folder outside the workspace; a junction on Windows needs no admin rights.
+  fs.mkdirSync(path.join(base, 'outside'));
+  fs.writeFileSync(path.join(base, 'outside', 'hosts'), 'x');
+  fs.symlinkSync(path.join(base, 'outside'), path.join(ws, 'link'), 'junction');
   for (const p of ['../x', '../ws-evil/x', '/etc/hosts', 'a/../../x', 'link/hosts', 'x\0y', '']) {
     await assert.rejects(sb.resolvePath(p), undefined, p);
   }
   assert.equal(await sb.resolvePath('a/b.txt'), path.join(ws, 'a/b.txt'));
 });
 
-test('sandbox: OS boundary blocks writes outside, reading the home folder, and the network', { skip: !mac }, async () => {
+test('sandbox: OS boundary blocks writes outside, reading the home folder, and the network', { skip: !scripts }, async () => {
   const ws = tmp();
   const sb = new ToolSandbox(ws);
   const server = http.createServer((_q, r) => r.end('hi'));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const outside = path.join(os.homedir(), `.ab-should-not-exist-${Date.now()}`);
+  // A file only the home folder holds; it must be unreadable from inside.
+  const secret = path.join(os.homedir(), `.ab-secret-${Date.now()}`);
+  fs.writeFileSync(secret, 'top secret');
   const r = await sb.executePython(`
 import os, urllib.request
 def t(name, f):
@@ -52,31 +76,37 @@ def t(name, f):
     except Exception as e:
         print(name, "blocked")
 t("write", lambda: open(${JSON.stringify(outside)}, "w").write("x"))
-t("home", lambda: os.listdir(${JSON.stringify(os.homedir())}))
-t("secrets", lambda: open(os.path.join(${JSON.stringify(os.homedir())}, ".zsh_history")).read())
+def home():
+    # macOS refuses the listing; Linux shows an empty stand-in. Either way the real contents stay hidden.
+    if os.path.basename(${JSON.stringify(secret)}) not in os.listdir(${JSON.stringify(os.homedir())}): raise Exception("hidden")
+t("home", home)
+t("secrets", lambda: open(${JSON.stringify(secret)}).read())
 t("net", lambda: urllib.request.urlopen("http://127.0.0.1:${port}", timeout=3).read())
 open("ok.txt", "w").write("fine")
 print("env", "ANTHROPIC" in str(os.environ), os.environ["HOME"] == os.getcwd())
 `);
   server.close();
+  fs.rmSync(secret, { force: true });
   assert.ok(r.success && r.sandboxed, r.stderr);
   assert.doesNotMatch(r.stdout, /ALLOWED/);
   assert.match(r.stdout, /env False True/);
   assert.equal(fs.readFileSync(path.join(ws, 'ok.txt'), 'utf8'), 'fine');
   assert.ok(!fs.existsSync(outside));
-  for (const cmd of ['open -a Calculator', 'osascript -e "beep"', 'security list-keychains']) {
-    assert.equal((await sb.executeShell(cmd)).success, false, cmd);
+  if (mac) {
+    for (const cmd of ['open -a Calculator', 'osascript -e "beep"', 'security list-keychains']) {
+      assert.equal((await sb.executeShell(cmd)).success, false, cmd);
+    }
   }
 });
 
-test('sandbox: secrets in the app environment never reach scripts', async () => {
+test('sandbox: secrets in the app environment never reach scripts', { skip: !scripts }, async () => {
   process.env.SUPER_SECRET_TOKEN = 'abc123';
   const r = await new ToolSandbox(tmp()).executeShell('env');
   delete process.env.SUPER_SECRET_TOKEN;
   assert.doesNotMatch(r.stdout, /abc123/);
 });
 
-test('sandbox: timeouts and abort kill the whole process tree, output streams live', async () => {
+test('sandbox: timeouts and abort kill the whole process tree, output streams live', { skip: !scripts }, async () => {
   const sb = new ToolSandbox(tmp());
   const t = await sb.executeShell('sleep 30 & sleep 30; echo never', { timeoutMs: 400 });
   assert.ok(t.timedOut && !t.success && t.durationMs < 4000);
@@ -89,14 +119,113 @@ test('sandbox: timeouts and abort kill the whole process tree, output streams li
 
 test('sandbox: approved folders work, broad or private ones are refused', async () => {
   const sb = new ToolSandbox(tmp());
-  const dir = tmp();
+  // Windows keeps temp folders under AppData, which may never be shared, so use one in the home folder there.
+  const dir = win ? fs.mkdtempSync(path.join(os.homedir(), 'ab-unit-')) : tmp();
   await assert.rejects(sb.resolvePath(path.join(dir, 'a')));
   await sb.approveFolder(dir);
   assert.equal(await sb.resolvePath(path.join(dir, 'a')), path.join(dir, 'a'));
-  for (const bad of ['/', os.homedir(), path.join(os.homedir(), 'Library')]) await assert.rejects(sb.approveFolder(bad));
-  if (mac) assert.ok((await sb.executeShell(`echo hi > ${dir}/f.txt`)).success);
+  for (const bad of [path.parse(dir).root, os.homedir(), path.join(os.homedir(), 'Library'), path.join(os.homedir(), 'AppData')].filter((d) => fs.existsSync(d))) await assert.rejects(sb.approveFolder(bad), undefined, bad);
+  if (scripts) assert.ok((await sb.executeShell(`echo hi > ${dir}/f.txt`)).success);
   await sb.revokeFolder(dir);
   await assert.rejects(sb.resolvePath(path.join(dir, 'a')));
+  if (win) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('sandbox: with no OS sandbox, agent-written code is refused, not run unsandboxed', { skip: scripts }, async () => {
+  const sb = new ToolSandbox(tmp());
+  assert.equal(await sb.scriptsAvailable(), false);
+  const r = await sb.executeShell('echo ran > ran.txt');
+  assert.ok(!r.success && !r.sandboxed && /turned off/.test(r.stderr));
+  assert.ok(!fs.existsSync(path.join(sb.getWorkspaceDir(), 'ran.txt')));
+});
+
+/** A zip built by hand, so the reader is checked against the format rather than against itself. */
+function makeZip(files) {
+  const zlib = require('node:zlib');
+  const local = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, data, method] of files) {
+    const body = method === 8 ? zlib.deflateRawSync(data) : data;
+    const n = Buffer.from(name);
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(method, 8); h.writeUInt32LE(body.length, 18); h.writeUInt32LE(data.length, 22); h.writeUInt16LE(n.length, 26);
+    local.push(h, n, body);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(method, 10); c.writeUInt32LE(body.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(offset, 42);
+    central.push(c, n);
+    offset += 30 + n.length + body.length;
+  }
+  const cd = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, cd, end]);
+}
+
+test('zip: stored and deflated entries, .crx prefix, and paths that escape are refused', async () => {
+  const z = makeZip([['a.txt', Buffer.from('stored text'), 0], ['dir/b.txt', Buffer.from('deflated '.repeat(50)), 8]]);
+  for (const buf of [z, Buffer.concat([Buffer.from('Cr24 fake crx header'), z])]) {
+    const dest = tmp();
+    await zip.extractZip(buf, dest);
+    assert.equal(fs.readFileSync(path.join(dest, 'a.txt'), 'utf8'), 'stored text');
+    assert.equal(fs.readFileSync(path.join(dest, 'dir', 'b.txt'), 'utf8'), 'deflated '.repeat(50));
+  }
+  const evil = Buffer.from(z.toString('latin1').replace(/dir\/b\.txt/g, '../xb.txt'), 'latin1');
+  await assert.rejects(zip.extractZip(evil, tmp()), /Unsafe path/);
+});
+
+test('documents: resumes are read without macOS tools (PDF, Word, text)', { skip: mac }, async () => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  const d = await PDFDocument.create();
+  const f = await d.embedFont(StandardFonts.Helvetica);
+  d.addPage().drawText('Jane Example  jane@example.com', { x: 50, y: 700, font: f });
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'r.pdf'), await d.save());
+  assert.match(await preflight.documentText(path.join(dir, 'r.pdf')), /Jane Example\s+jane@example\.com/);
+  fs.writeFileSync(path.join(dir, 'r.md'), '# Jane');
+  assert.equal(await preflight.documentText(path.join(dir, 'r.md')), '# Jane');
+  await assert.rejects(preflight.documentText(path.join(dir, 'r.rtf')), /PDF or \.docx/);
+  const docx = '<w:document><w:body><w:p><w:r><w:t>Jane &amp; Co</w:t></w:r></w:p><w:p><w:r><w:t>Line two</w:t></w:r></w:p></w:body></w:document>';
+  fs.writeFileSync(path.join(dir, 'r.docx'), makeZip([['word/document.xml', Buffer.from(docx), 8]]));
+  assert.equal(await preflight.documentText(path.join(dir, 'r.docx')), 'Jane & Co\nLine two');
+});
+
+test('platform: connector channel, MCP launch on Windows, and folders per OS', () => {
+  const a = platform.bridgeAddress(path.join(os.tmpdir(), 'one'));
+  if (win) assert.match(a, /^\\\\\.\\pipe\\ingle-/);
+  else assert.equal(a, path.join(os.tmpdir(), 'one', 'chrome.sock'));
+  if (win) assert.notEqual(a, platform.bridgeAddress(path.join(os.tmpdir(), 'two')));
+  assert.deepEqual(launchCommand('npx', ['-y', 'pkg'], 'darwin'), ['npx', ['-y', 'pkg'], false]);
+  assert.deepEqual(launchCommand('npx', ['-y', 'C:\\My Files'], 'win32'), ['cmd.exe', ['/d', '/s', '/c', '"npx -y "C:\\My Files""'], true]);
+  assert.deepEqual(launchCommand('C:\\tools\\srv.exe', ['a'], 'win32'), ['C:\\tools\\srv.exe', ['a'], false]);
+  assert.equal(platform.registryKey('edge', 'com.x'), 'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.x');
+  if (linux) assert.match(platform.browserDataDir('edge'), /microsoft-edge$/);
+});
+
+test('models: Ollama models without Ollama running, GGUF files dropped in, and the best pick', async () => {
+  const home = tmp();
+  const man = path.join(home, '.ollama', 'models', 'manifests', 'registry.ollama.ai');
+  fs.mkdirSync(path.join(man, 'library', 'qwen3'), { recursive: true });
+  fs.writeFileSync(path.join(man, 'library', 'qwen3', '8b'), '{}');
+  fs.mkdirSync(path.join(man, 'someone', 'tiny'), { recursive: true });
+  fs.writeFileSync(path.join(man, 'someone', 'tiny', 'latest'), '{}');
+  assert.deepEqual((await discovery.findOllamaModels(home, {})).sort(), ['qwen3:8b', 'someone/tiny:latest']);
+
+  const userData = tmp();
+  const drop = await discovery.ensureDropFolder(userData);
+  assert.ok(fs.existsSync(path.join(drop, 'PUT MODELS HERE.txt')));
+  const big = (f) => { const fd = fs.openSync(f, 'w'); fs.ftruncateSync(fd, 60_000_000); fs.closeSync(fd); };
+  big(path.join(drop, 'Qwen3-8B-Q4_K_M.gguf'));
+  big(path.join(drop, 'mmproj-Qwen3.gguf'));
+  big(path.join(drop, 'Big-00002-of-00003.gguf'));
+  fs.writeFileSync(path.join(drop, 'tiny.gguf'), 'x');
+  const names = (await discovery.findGgufs(userData)).filter((g) => g.source === 'Ingle models folder').map((g) => g.name);
+  assert.deepEqual(names, ['Qwen3-8B-Q4_K_M.gguf']);
+
+  assert.equal(discovery.pickBestModel(['nomic-embed-text:latest', 'llama3.2:3b', 'qwen3:8b', 'qwen3:32b'], 16), 'qwen3:8b');
+  assert.equal(discovery.pickBestModel(['qwen3:8b', 'gemma4:26b-a4b-it-qat'], 32), 'gemma4:26b-a4b-it-qat');
+  assert.equal(discovery.pickBestModel(['nomic-embed-text'], 32), null);
+  assert.ok(discovery.memoryBudgetB(16e9) >= 8);
 });
 
 test('sandbox: risky code is recognised, ordinary code is not', () => {
@@ -111,7 +240,7 @@ test('documents: XLSX opens in an independent reader, text is never a formula', 
   const dir = tmp();
   const f = path.join(dir, 't.xlsx');
   fs.writeFileSync(f, docs.rowsToXlsx([['Name', 'N'], ['a & <b>', 42], ['=1+1', '007'], ['ünï 🎉', '3.5']], 'My/Sheet'));
-  const out = execFileSync('python3', ['-I', '-c', `
+  const out = execFileSync('python3', ['-I', '-X', 'utf8', '-c', `
 import zipfile, xml.dom.minidom, sys
 z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None
 for n in z.namelist(): xml.dom.minidom.parseString(z.read(n))
@@ -443,7 +572,7 @@ test('single sign-on pages are recognised by address', () => {
 
 test('edge bridge: a call that is never answered times out, dialogs reach the tab once', async () => {
   const net = require('node:net');
-  const sock = path.join(tmp(), 'b.sock');
+  const sock = platform.bridgeAddress(tmp());
   const bridge = new ChromeBridge();
   const server = bridge.listen(sock);
   await new Promise((r) => server.once('listening', r));
@@ -475,7 +604,7 @@ test('edge connector: relays both ways, and never starts the app unless asked', 
   const { spawn } = require('node:child_process');
   const host = path.resolve(__dirname, '../../chrome/host/host.cjs');
   const frame = (o) => { const b = Buffer.from(JSON.stringify(o)); const h = Buffer.alloc(4); h.writeUInt32LE(b.length); return Buffer.concat([h, b]); };
-  const sock = path.join(tmp(), 'h.sock');
+  const sock = platform.bridgeAddress(tmp());
   // No app: a background retry (launch false) just exits.
   const lone = spawn(process.execPath, [host], { env: { ...process.env, AGENT_BROWSER_SOCKET: sock } });
   lone.stdin.write(frame({ event: 'hello', launch: false }));

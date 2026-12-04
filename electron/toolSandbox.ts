@@ -16,7 +16,7 @@ export interface ExecutionResult {
   durationMs: number;
   timedOut?: boolean;
   aborted?: boolean;
-  /** True when the OS sandbox (macOS seatbelt) enforced the boundary. */
+  /** True when the OS sandbox (macOS seatbelt, or bubblewrap on Linux) enforced the boundary. */
   sandboxed: boolean;
 }
 
@@ -41,6 +41,32 @@ export interface RunOptions {
 
 const MAX_OUTPUT = 400_000;
 const SEATBELT = '/usr/bin/sandbox-exec';
+
+/** Shown when this OS has no sandbox Ingle can use. Agent-written code is not run unsandboxed. */
+export const NO_SANDBOX_MESSAGE =
+  process.platform === 'win32'
+    ? 'Running scripts is turned off on Windows for now: Ingle has no sandbox there yet, and scripts would be able to read all your files.'
+    : 'Running scripts is turned off because no sandbox is available. Install bubblewrap (for example "sudo apt install bubblewrap"), then restart Ingle.';
+
+type Boundary = 'seatbelt' | 'bwrap' | null;
+let boundaryProbe: Promise<Boundary> | null = null;
+
+/** Which OS sandbox works here. Linux needs bwrap and user namespaces, so it is tried once, not assumed. */
+function osBoundary(): Promise<Boundary> {
+  boundaryProbe ??= (async (): Promise<Boundary> => {
+    if (process.platform === 'darwin') return fsSync.existsSync(SEATBELT) ? 'seatbelt' : null;
+    if (process.platform !== 'linux') return null;
+    const bwrap = ['/usr/bin/bwrap', '/usr/local/bin/bwrap'].find((f) => fsSync.existsSync(f));
+    if (!bwrap) return null;
+    return new Promise<Boundary>((resolve) => {
+      const p = spawn(bwrap, ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-all', '--die-with-parent', 'true'], { stdio: 'ignore' });
+      p.on('error', () => resolve(null));
+      p.on('close', (code) => resolve(code === 0 ? 'bwrap' : null));
+    });
+  })();
+  return boundaryProbe;
+}
+const BWRAP = () => ['/usr/bin/bwrap', '/usr/local/bin/bwrap'].find((f) => fsSync.existsSync(f))!;
 
 /** Commands that can destroy data, reach outside the machine, or escalate. Always need approval. */
 const RISKY: Array<[RegExp, string]> = [
@@ -130,11 +156,11 @@ export class ToolSandbox {
     const real = await fs.realpath(dir);
     if (!(await fs.stat(real)).isDirectory()) throw new Error('Not a folder.');
     const home = os.homedir();
-    if (real === '/' || real === home || home.startsWith(real + path.sep)) {
+    if (real === path.parse(real).root || real === home || home.startsWith(real + path.sep)) {
       throw new Error('That folder is too broad. Choose a specific folder.');
     }
     const hidden = path.relative(home, real).split(path.sep)[0];
-    if (/^\.|^Library$/.test(hidden) && real.startsWith(home + path.sep)) {
+    if (/^\.|^Library$|^AppData$/i.test(hidden) && real.startsWith(home + path.sep)) {
       throw new Error('System and settings folders cannot be shared with the agent.');
     }
     const list = await this.folders.load();
@@ -204,11 +230,52 @@ export class ToolSandbox {
       .join('\n');
   }
 
+  /**
+   * The Linux counterpart of the seatbelt profile: the system is read-only, home folders, removable media,
+   * temp folders and per-user sockets are replaced by empty read-only folders, only the workspace and approved folders can be written, and the
+   * network is cut off unless allowed. --unshare-all also gives the script its own process tree, so
+   * killing bwrap ends everything it started.
+   */
+  public bwrapArgs(folders: string[], allowNetwork: boolean): string[] {
+    const home = os.homedir();
+    const exists = (d: string) => fsSync.existsSync(d);
+    const execDir = fsSync.realpathSync(path.dirname(process.execPath));
+    const toolchains = ['.pyenv', '.nvm', '.volta', '.asdf', '.local/share/mise', '.local/bin', '.local/lib', 'miniconda3', 'anaconda3']
+      .map((d) => path.join(home, d))
+      .filter(exists);
+    const hidden = ['/home', '/root', '/media', '/mnt', '/srv', '/run/user', '/tmp', '/var/tmp', home].filter(exists);
+    return [
+      '--ro-bind', '/', '/',
+      '--dev', '/dev',
+      '--proc', '/proc',
+      ...hidden.flatMap((d) => ['--tmpfs', d]),
+      ...[execDir, ...toolchains].flatMap((d) => ['--ro-bind', d, d]),
+      ...[this.root!, ...folders].flatMap((d) => ['--bind', d, d]),
+      // Hidden folders become empty and read-only, once the mounts inside them are in place.
+      ...hidden.flatMap((d) => ['--remount-ro', d]),
+      '--unshare-all',
+      ...(allowNetwork ? ['--share-net'] : []),
+      '--die-with-parent',
+      '--new-session',
+      '--chdir', this.root!,
+      '--',
+    ];
+  }
+
+  /** False on Windows, and on Linux without a working bubblewrap: agent-written code is then refused. */
+  public async scriptsAvailable(): Promise<boolean> {
+    return (await osBoundary()) !== null || process.env.INGLE_ALLOW_UNSANDBOXED_SCRIPTS === '1';
+  }
+
   private async run(cmd: string, args: string[], extraEnv: NodeJS.ProcessEnv, opts: RunOptions): Promise<ExecutionResult> {
     await this.ensure();
     const root = this.root!;
     const started = Date.now();
-    const sandboxed = process.platform === 'darwin' && fsSync.existsSync(SEATBELT);
+    const boundary = await osBoundary();
+    const sandboxed = boundary !== null;
+    if (!sandboxed && process.env.INGLE_ALLOW_UNSANDBOXED_SCRIPTS !== '1') {
+      return { success: false, stdout: '', stderr: NO_SANDBOX_MESSAGE, exitCode: null, durationMs: 0, sandboxed: false };
+    }
     const env: NodeJS.ProcessEnv = {
       PATH: ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
       HOME: root,
@@ -222,9 +289,14 @@ export class ToolSandbox {
     };
     if (process.platform === 'win32') env.PATH = process.env.PATH;
 
-    const profile = sandboxed ? this.seatbeltProfile(await this.folders.load(), Boolean(opts.allowNetwork)) : '';
-    const file = sandboxed ? SEATBELT : cmd;
-    const argv = sandboxed ? ['-p', profile, cmd, ...args] : args;
+    const folders = await this.folders.load();
+    const net = Boolean(opts.allowNetwork);
+    const [file, argv] =
+      boundary === 'seatbelt'
+        ? [SEATBELT, ['-p', this.seatbeltProfile(folders, net), cmd, ...args]]
+        : boundary === 'bwrap'
+          ? [BWRAP(), [...this.bwrapArgs(folders, net), cmd, ...args]]
+          : [cmd, args];
 
     return new Promise((resolve) => {
       let stdout = '';
@@ -232,7 +304,7 @@ export class ToolSandbox {
       let settled = false;
       let timedOut = false;
       let aborted = false;
-      const child = spawn(file, argv, { cwd: root, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(file, argv, { cwd: root, env, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 
       const kill = () => {
         try {

@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { app } from 'electron';
+import { dropFolder } from './modelDiscovery';
 import type { ChatMessage, ChatMessageContentPart } from './modelRouter';
 
 type LlamaModule = typeof import('node-llama-cpp');
@@ -39,6 +41,7 @@ function getLlamaInstance(): Promise<any> {
 function modelDirs(): string[] {
   return [
     ...(process.env.AGENT_BROWSER_MODELS_DIR ? [process.env.AGENT_BROWSER_MODELS_DIR] : []),
+    ...(app ? [dropFolder(app.getPath('userData'))] : []),
     path.resolve(__dirname, '..', 'models'),
     path.resolve(process.cwd(), 'models'),
   ];
@@ -57,6 +60,8 @@ export async function listEmbeddedModels(): Promise<string[]> {
 }
 
 async function findLocalModelPath(preferredModel?: string): Promise<string> {
+  // Found by model discovery somewhere on this computer (LM Studio, Downloads, ...).
+  if (preferredModel && path.isAbsolute(preferredModel) && (await fs.stat(preferredModel).then((s) => s.isFile(), () => false))) return preferredModel;
   let fallback: string | null = null;
   for (const dir of modelDirs()) {
     let ggufs: string[];
@@ -73,7 +78,7 @@ async function findLocalModelPath(preferredModel?: string): Promise<string> {
   }
   if (fallback) return fallback;
   throw new Error(
-    'No .gguf model file found in the models/ directory. Download a GGUF model into models/ first.'
+    'No .gguf model file was found. Drop one into Ingle\'s models folder (Settings > AI & Models > Open models folder), or install Ollama.'
   );
 }
 

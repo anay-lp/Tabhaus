@@ -53,14 +53,26 @@ const tryConnect = () =>
     s.once('error', () => resolve(null));
   });
 
-/** Starts the app from this checkout, detached so it outlives this connector. */
+/**
+ * How to start the app: launch.json beside this file (written by the app, for an installed copy or a
+ * checkout), else this checkout. Detached so it outlives this connector.
+ */
+function launchCommand() {
+  try {
+    const cmd = JSON.parse(fs.readFileSync(path.join(__dirname, 'launch.json'), 'utf8'));
+    if (Array.isArray(cmd) && cmd.length && cmd.every((c) => typeof c === 'string') && fs.existsSync(cmd[0])) return cmd;
+  } catch {}
+  return fs.existsSync(path.join(ROOT, 'dist-electron/main.js')) ? [process.execPath, ROOT, '--headless'] : null;
+}
+
 function launch() {
-  if (process.env.AGENT_BROWSER_NO_LAUNCH || !fs.existsSync(path.join(ROOT, 'dist-electron/main.js'))) return false;
+  const cmd = launchCommand();
+  if (process.env.AGENT_BROWSER_NO_LAUNCH || !cmd) return false;
   const env = { ...process.env, VITE_DEV_SERVER_URL: 'false' };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.AGENT_BROWSER_SOCKET;
   // Headless: the extension needs the agent, not the app's own browser window.
-  spawn(process.execPath, [ROOT, '--headless'], { cwd: ROOT, env, detached: true, stdio: 'ignore' }).unref();
+  spawn(cmd[0], cmd.slice(1), { cwd: path.dirname(cmd[0]), env, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   return true;
 }
 

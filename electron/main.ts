@@ -5,20 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, screen, session, shell, WebContentsView } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, screen, session, shell, WebContentsView } from 'electron';
 
 const execFileAsync = promisify(execFile);
 import type { AgentSettings } from './agentEngine';
 import { EdgeImporter } from './edgeImporter';
 import { HistoryManager } from './historyManager';
-import { describeRoles, detectLocalServers, testModelConnection, type ModelConfig } from './modelRouter';
+import { describeRoles, detectLocalServers, EMBEDDED, testModelConnection, type ModelConfig } from './modelRouter';
+import { discoverModels, ensureDropFolder, memoryBudgetB, pickBestModel } from './modelDiscovery';
 import { disposeLocalModels, listEmbeddedModels } from './localModel';
 import { readResume } from './preflight';
 import { siteStore } from './siteStore';
 import { ensureOllama, stopOllama } from './ollama';
 import { Autofill, loginForms } from './autofill';
 import { siteBehindGoogle, signInWithChrome } from './chromeSignIn';
-import { ChromeAgent, installHost } from './chromeAgent';
+import { ChromeAgent, hostInstalled, installedBrowsers, installHost, prepareExtensionFolder } from './chromeAgent';
+import { extractZip } from './zip';
 import { mcpManager, type McpServerConfig } from './mcpClient';
 import { PasswordManager, type SavedCredential } from './passwordManager';
 import { profileManager, type UserProfile } from './profileManager';
@@ -198,6 +200,35 @@ function getSettingsPath(): string {
   return path.join(app.getPath('userData'), 'agent-browser-settings.json');
 }
 
+let autoPick: { at: number; settings: AgentSettings } | null = null;
+/**
+ * Settings for someone who never chose a model: the best model already on this computer. Ollama's own
+ * models first (it starts on demand), then any running local server, then a GGUF file for the built-in engine.
+ */
+async function autoSettings(): Promise<AgentSettings> {
+  if (process.env.INGLE_BASE_URL || process.env.INGLE_MODEL || process.env.AGENT_BROWSER_TEST) return DEFAULT_SETTINGS;
+  if (autoPick && Date.now() - autoPick.at < 60_000) return autoPick.settings;
+  const settings = await (async (): Promise<AgentSettings> => {
+    const [servers, found] = await Promise.all([detectLocalServers(), discoverModels(app.getPath('userData'))]);
+    const budget = memoryBudgetB();
+    const ollamaUrl = DEFAULT_SETTINGS.baseUrl;
+    const ollama = [...new Set([...(servers.find((s) => s.baseUrl === ollamaUrl)?.models ?? []), ...found.ollama])];
+    if (ollama.includes(DEFAULT_SETTINGS.model)) return DEFAULT_SETTINGS;
+    const fromOllama = pickBestModel(ollama, budget);
+    if (fromOllama) return { ...DEFAULT_SETTINGS, model: fromOllama };
+    for (const s of servers.filter((x) => x.baseUrl !== ollamaUrl)) {
+      const m = pickBestModel(s.models, budget);
+      if (m) return { ...DEFAULT_SETTINGS, baseUrl: s.baseUrl, model: m };
+    }
+    const name = pickBestModel(found.ggufs.map((g) => g.name), budget);
+    const gguf = found.ggufs.find((g) => g.name === name);
+    if (gguf) return { ...DEFAULT_SETTINGS, baseUrl: EMBEDDED, model: gguf.file };
+    return DEFAULT_SETTINGS;
+  })().catch(() => DEFAULT_SETTINGS);
+  autoPick = { at: Date.now(), settings };
+  return settings;
+}
+
 async function loadSettings(): Promise<AgentSettings> {
   try {
     const raw = await fs.readFile(getSettingsPath(), 'utf-8');
@@ -210,7 +241,7 @@ async function loadSettings(): Promise<AgentSettings> {
       autoDetect: parsed.autoDetect !== false,
     };
   } catch {
-    return DEFAULT_SETTINGS;
+    return autoSettings();
   }
 }
 
@@ -907,14 +938,71 @@ async function createMainWindow() {
 
 const visitedUrls = async () => [...[...tabs.values()].map((t) => t.url), ...(await historyManager.load()).map((h) => h.url)];
 let bridgeStarted = false;
+let chromeAgent: ChromeAgent | null = null;
+let setupWindow: BrowserWindow | null = null;
+
+/** First thing an installed copy shows: find a model, add the extension. The full window is one click away. */
+async function createSetupWindow(): Promise<void> {
+  if (setupWindow && !setupWindow.isDestroyed()) return void setupWindow.focus();
+  setupWindow = new BrowserWindow({
+    width: 680,
+    height: 760,
+    minWidth: 420,
+    minHeight: 480,
+    title: 'Set up Ingle',
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'setupPreload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  setupWindow.on('closed', () => (setupWindow = null));
+  setupWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  setupWindow.webContents.on('will-navigate', (e) => e.preventDefault());
+  await setupWindow.loadFile(path.join(__dirname, '..', 'assets', 'setup.html'));
+}
+
+let extensionFolder: string | null = null;
+const extensionFolderPath = () => (extensionFolder ??= prepareExtensionFolder());
+
+function handleSetup(channel: string, fn: () => unknown) {
+  ipcMain.handle(channel, (event) => {
+    if (!setupWindow || event.sender !== setupWindow.webContents) throw new Error('Not allowed.');
+    return fn();
+  });
+}
+handleSetup('setup:status', async () => {
+  const [servers, found] = await Promise.all([detectLocalServers(), discoverModels(app.getPath('userData'))]);
+  const count = new Set([...servers.flatMap((s) => s.models), ...found.ollama]).size + found.ggufs.length;
+  const s = await loadSettings();
+  const name = s.model.split(/[\\/]/).pop();
+  const source = s.baseUrl === EMBEDDED ? found.ggufs.find((g) => g.file === s.model)?.source : s.baseUrl.includes(':11434') ? 'Ollama' : s.baseUrl.includes(':1234') ? 'LM Studio' : undefined;
+  return { extensionFolder: extensionFolderPath(), extensionConnected: Boolean(chromeAgent?.isConnected()), model: count ? name : null, modelSource: source, modelCount: count };
+});
+handleSetup('setup:copy-extension-path', () => clipboard.writeText(extensionFolderPath()));
+handleSetup('setup:show-extension-folder', () => shell.openPath(extensionFolderPath()));
+handleSetup('setup:open-models-folder', async () => shell.openPath(await ensureDropFolder(app.getPath('userData'))));
+handleSetup('setup:get-ollama', () => shell.openExternal('https://ollama.com/download'));
+handleSetup('setup:open-app', () => createMainWindow());
+
+/** What opening the app shows: the setup page for an installed copy, the full window from a checkout. */
+const showStartWindow = () => (app.isPackaged && !process.argv.includes('--full') ? createSetupWindow() : createMainWindow());
 /** The Edge extension's agent. Needs no window: with --headless this is all the app runs. */
 async function startEdgeBridge() {
   if (bridgeStarted || (process.env.AGENT_BROWSER_TEST && !process.env.AGENT_BROWSER_BRIDGE)) return;
   bridgeStarted = true;
-  new ChromeAgent(loadSettings, visitedUrls).listen();
+  chromeAgent = new ChromeAgent(loadSettings, visitedUrls);
+  chromeAgent.listen();
   // Only browsers the user has connected before; the first time is a deliberate step.
-  const edge = process.env.AGENT_BROWSER_BRIDGE || path.join(app.getPath('appData'), 'Microsoft Edge');
-  if (process.env.AGENT_BROWSER_BRIDGE || process.argv.includes('--connect-edge') || (await fs.access(path.join(edge, 'NativeMessagingHosts', 'com.agentbrowser.host.json')).then(() => true, () => false))) installHost(edge);
+  try {
+    if (process.env.AGENT_BROWSER_BRIDGE) installHost({ dir: process.env.AGENT_BROWSER_BRIDGE });
+    else {
+      // An installed copy connects every browser it finds: installing Ingle is the deliberate step.
+      const wanted = new Set(app.isPackaged ? installedBrowsers() : []);
+      for (const browser of ['edge', 'chrome', 'chromium'] as const) {
+        if (wanted.has(browser) || process.argv.includes(`--connect-${browser}`) || hostInstalled(browser)) installHost(browser);
+      }
+    }
+  } catch (err) {
+    console.error('[Edge bridge] Could not register the browser connector:', err);
+  }
 }
 const headless = process.argv.includes('--headless');
 
@@ -924,7 +1012,7 @@ app.on('second-instance', () => {
   // Opening the app while the extension's headless copy runs turns that copy into the full app.
   if (!mainWindow || mainWindow.isDestroyed()) {
     app.dock?.show();
-    void createMainWindow();
+    void showStartWindow();
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -933,6 +1021,7 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
+  void ensureDropFolder(app.getPath('userData')).catch(() => {});
   if (process.platform === 'darwin') app.dock?.setIcon(path.join(__dirname, '..', 'assets', 'icon.png'));
   autofill.register();
 
@@ -1353,18 +1442,13 @@ app.whenReady().then(async () => {
     if (res.canceled || !res.filePaths[0]) return null;
     const pkgPath = res.filePaths[0];
     const buf = await fs.readFile(pkgPath);
-    const zipOffset = buf.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
-    if (zipOffset < 0) {
+    if (buf.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04])) < 0) {
       throw new Error('Selected file is not a valid .crx or .zip extension archive.');
     }
-    const zipBuf = buf.subarray(zipOffset);
     const pkgId = `${path.basename(pkgPath, path.extname(pkgPath))}-${Date.now()}`;
     const extBaseDir = path.join(app.getPath('userData'), 'chrome-extensions', pkgId);
     await fs.mkdir(extBaseDir, { recursive: true });
-    const tempZip = path.join(extBaseDir, 'package.zip');
-    await fs.writeFile(tempZip, zipBuf);
-    await execFileAsync('/usr/bin/unzip', ['-oq', tempZip, '-d', extBaseDir]);
-    await fs.rm(tempZip, { force: true });
+    await extractZip(buf, extBaseDir);
 
     const meta = await readExtensionManifest(extBaseDir);
     const electronExtId = await loadChromeExtensionIntoSession(extBaseDir);
@@ -1516,8 +1600,12 @@ app.whenReady().then(async () => {
   // Models
   handleTrusted('models:status', async () => {
     const servers = await detectLocalServers(true);
-    return { servers, roles: await describeRoles(await loadSettings()), embedded: await listEmbeddedModels() };
+    autoPick = null;
+    const settings = await loadSettings();
+    const found = await discoverModels(app.getPath('userData'));
+    return { servers, roles: await describeRoles(settings), embedded: await listEmbeddedModels(), discovered: found, active: { baseUrl: settings.baseUrl, model: settings.model } };
   });
+  handleTrusted('models:open-folder', async () => shell.openPath(await ensureDropFolder(app.getPath('userData'))));
 
   // Memory
   handleTrusted('memory:get-all', () => memoryManager.getAll());
@@ -1939,7 +2027,15 @@ app.whenReady().then(async () => {
     }
   });
 
-  if (!headless) return void (await createMainWindow());
+  if (!headless) {
+    if (app.isPackaged) {
+      // The service the extension talks to runs alongside the setup page.
+      await toolSandbox.init().catch(console.error);
+      void loadSettings().then((st) => ensureOllama(st.baseUrl));
+      await startEdgeBridge();
+    }
+    return void (await showStartWindow());
+  }
   // Edge-only: no window, no Dock icon, just the agent the extension talks to.
   app.dock?.hide();
   await toolSandbox.init().catch(console.error);
@@ -1961,7 +2057,8 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  // A copy the extension started keeps serving it after its window, opened later, is closed.
+  if (process.platform !== 'darwin' && !headless) {
     app.quit();
   }
 });

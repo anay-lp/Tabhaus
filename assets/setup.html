@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Set up Ingle</title>
+<style>
+  :root { color-scheme: light dark; --bg: #faf8f5; --card: #fff; --text: #1d1a17; --muted: #6b645c; --line: #e6e0d8; --accent: #e3702d; --ok: #2f8f4e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #151311; --card: #1f1c19; --text: #f3efe9; --muted: #a39b91; --line: #34302b; --ok: #5cc27e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 620px; margin: 0 auto; padding: 28px 20px 32px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  header img { width: 40px; height: 40px; }
+  h1 { font-size: 20px; margin: 0; }
+  .sub { color: var(--muted); margin: 2px 0 0; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin-bottom: 12px; }
+  h2 { font-size: 15px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
+  .n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; }
+  .done .n { background: var(--ok); }
+  p { margin: 6px 0; }
+  ol { margin: 6px 0; padding-left: 20px; }
+  code, .path { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .path { display: block; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); word-break: break-all; margin: 8px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  button { font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 9px; padding: 6px 12px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .status { color: var(--muted); }
+  .done .status { color: var(--ok); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="logo.svg" alt="">
+    <div><h1>Set up Ingle</h1><p class="sub">Two steps. Everything runs on this computer.</p></div>
+  </header>
+
+  <section id="model">
+    <h2><span class="n">1</span> A local model</h2>
+    <p class="status" id="model-status">Looking for models on this computer…</p>
+    <div id="model-help" hidden>
+      <p>Ingle needs a model to think with. Either install Ollama (then run <code>ollama pull qwen3:8b</code>), or drop a <code>.gguf</code> model file into the models folder. Ingle finds it by itself.</p>
+      <div class="row"><button class="primary" id="get-ollama">Get Ollama</button><button id="models-folder">Open models folder</button></div>
+    </div>
+  </section>
+
+  <section id="ext">
+    <h2><span class="n">2</span> Add Ingle to your browser</h2>
+    <ol>
+      <li>In Edge or Chrome, open <code>edge://extensions</code> or <code>chrome://extensions</code>.</li>
+      <li>Turn on <b>Developer mode</b>, then click <b>Load unpacked</b>.</li>
+      <li>Choose this folder:</li>
+    </ol>
+    <span class="path" id="ext-path"></span>
+    <div class="row"><button id="copy">Copy folder path</button><button id="show">Show folder</button></div>
+    <p class="status" id="ext-status">Waiting for the extension to connect…</p>
+  </section>
+
+  <section>
+    <p>When both steps are done, click the Ingle icon in your browser's toolbar to open the side panel. You can close this window: the panel starts Ingle when it needs it.</p>
+    <div class="row"><button id="open-app">Open the full Ingle window</button></div>
+  </section>
+</main>
+<script>
+  const api = window.ingleSetup;
+  const $ = (id) => document.getElementById(id);
+  $('copy').onclick = async () => { await api.copyExtensionPath(); $('copy').textContent = 'Copied'; setTimeout(() => ($('copy').textContent = 'Copy folder path'), 1500); };
+  $('show').onclick = () => api.showExtensionFolder();
+  $('models-folder').onclick = () => api.openModelsFolder();
+  $('get-ollama').onclick = () => api.getOllama();
+  $('open-app').onclick = () => api.openApp();
+  async function refresh() {
+    const s = await api.status().catch(() => null);
+    if (!s) return;
+    $('ext-path').textContent = s.extensionFolder;
+    $('model').classList.toggle('done', Boolean(s.model));
+    $('model-status').textContent = s.model ? `Using ${s.model}${s.modelSource ? ` (${s.modelSource})` : ''}. ${s.modelCount > 1 ? `${s.modelCount} models found in all.` : ''}` : 'No model found yet.';
+    $('model-help').hidden = Boolean(s.model);
+    $('ext').classList.toggle('done', s.extensionConnected);
+    $('ext-status').textContent = s.extensionConnected ? 'Connected.' : 'Waiting for the extension to connect…';
+  }
+  refresh();
+  setInterval(refresh, 2000);
+</script>
+</body>
+</html>

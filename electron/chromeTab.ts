@@ -9,10 +9,17 @@ import { nativeImage, type WebContents } from 'electron';
 export class ChromeBridge extends EventEmitter {
   private sock: net.Socket | null = null;
   private seq = 0;
+
+  /** True while the extension's connector is attached. */
+  public get connected(): boolean {
+    return Boolean(this.sock);
+  }
   private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
   public listen(path: string): net.Server {
-    fs.rmSync(path, { force: true });
+    const pipe = process.platform === 'win32';
+    // A Windows named pipe is not a file and vanishes with its server.
+    if (!pipe) fs.rmSync(path, { force: true });
     const server = net.createServer((s) => {
       this.sock?.destroy();
       this.sock = s;
@@ -37,7 +44,9 @@ export class ChromeBridge extends EventEmitter {
         this.emit('gone');
       });
     });
-    server.listen(path, () => fs.chmodSync(path, 0o600));
+    server.listen(path, () => {
+      if (!pipe) fs.chmodSync(path, 0o600);
+    });
     return server;
   }
 

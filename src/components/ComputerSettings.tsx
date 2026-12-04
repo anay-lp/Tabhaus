@@ -339,14 +339,30 @@ export const ModelRolesPanel: React.FC<{ isLight: boolean; roles: Record<string,
   }, []);
   const muted = isLight ? 'text-slate-500' : 'text-zinc-400';
   const options = [
-    ...(status?.embedded.map((m) => ({ baseUrl: 'local://embedded', model: m })) ?? []),
-    ...(status?.servers.flatMap((s) => s.models.map((m) => ({ baseUrl: s.baseUrl, model: m }))) ?? []),
-  ];
+    ...(status?.embedded.map((m) => ({ baseUrl: 'local://embedded', model: m, label: m })) ?? []),
+    ...(status?.discovered?.ggufs.map((g) => ({ baseUrl: 'local://embedded', model: g.file, label: `${g.name} (${g.source})` })) ?? []),
+    ...(status?.servers.flatMap((s) => s.models.map((m) => ({ baseUrl: s.baseUrl, model: m, label: m }))) ?? []),
+  ].filter((x, i, all) => all.findIndex((y) => y.baseUrl === x.baseUrl && y.model === x.model) === i);
+  const found = (status?.discovered?.ollama.length ?? 0) + (status?.discovered?.ggufs.length ?? 0);
+  const activeName = status?.active?.model.split(/[\\/]/).pop();
   const select = `rounded-lg px-2 py-1.5 text-xs border max-w-64 ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-bg border-zinc-700 text-zinc-100'}`;
   return (
     <div className={`rounded-2xl border p-5 space-y-3 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-panel border-line'}`} data-testid="model-roles">
       <h3 className={`text-sm font-bold ${isLight ? 'text-slate-800' : 'text-zinc-100'}`}>Models by role</h3>
       <p className={`text-xs ${muted}`}>Automatic picks the best model found on this computer (Ollama, llama-server, LM Studio, or a GGUF file).</p>
+      <div className={`flex flex-wrap items-center gap-3 text-xs ${isLight ? 'text-slate-700' : 'text-zinc-300'}`} data-testid="model-discovery">
+        <span>
+          {found ? `${found} model${found === 1 ? '' : 's'} found on this computer.` : 'No models found yet. Install Ollama, or drop a .gguf file into the models folder.'}
+          {activeName && <> Using <b>{activeName}</b>.</>}
+        </span>
+        <button
+          type="button"
+          onClick={() => void window.agentBrowser.openModelsFolder()}
+          className={`rounded-lg border px-2.5 py-1 font-semibold ${isLight ? 'border-slate-300 hover:bg-white' : 'border-zinc-700 hover:bg-zinc-800'}`}
+        >
+          Open models folder
+        </button>
+      </div>
       {(status?.roles ?? []).map((r) => {
         const o = roles[r.role];
         return (
@@ -366,7 +382,7 @@ export const ModelRolesPanel: React.FC<{ isLight: boolean; roles: Record<string,
               }}
             >
               <option value="">Automatic</option>
-              {options.map((x) => <option key={`${x.baseUrl}|${x.model}`} value={`${x.baseUrl}|${x.model}`}>{x.model}</option>)}
+              {options.map((x) => <option key={`${x.baseUrl}|${x.model}`} value={`${x.baseUrl}|${x.model}`}>{x.label}</option>)}
             </select>
           </div>
         );

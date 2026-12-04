@@ -154,6 +154,10 @@ export interface ModelStatus {
   roles: Array<{ role: ModelRole; model: string | null; baseUrl: string | null; source: string; local: boolean }>;
   servers: Array<{ baseUrl: string; models: string[] }>;
   embedded: string[];
+  /** Models found on this computer without any setup. */
+  discovered?: { ollama: string[]; ggufs: Array<{ file: string; name: string; sizeBytes: number; source: string }>; dropFolder: string };
+  /** What Ingle uses when the person has not chosen. */
+  active?: { baseUrl: string; model: string };
 }
 
 export interface McpServerConfig {
@@ -419,6 +423,7 @@ export interface AgentBrowserAPI {
   removeMcpServer: (id: string) => Promise<McpServerConfig[]>;
   listMcpTools: () => Promise<{ tools: Array<{ server: string; name: string; description: string }>; errors: string[] }>;
   getModelStatus: () => Promise<ModelStatus>;
+  openModelsFolder: () => Promise<string>;
   getUserProfile: () => Promise<UserProfile>;
   saveUserProfile: (profile: Partial<UserProfile>) => Promise<UserProfile>;
   onAssistantFeed: (cb: (item: AssistantFeedItem) => void) => () => void;

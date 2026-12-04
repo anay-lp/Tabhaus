@@ -116,11 +116,11 @@ test('live web: opens a site by name', async () => {
 
 test('embedded model: reads a resume and drafts due work', async () => {
   const f = path.join(a.userData, 'resume.txt');
-  fs.writeFileSync(f, 'Riley Chen\nToronto | riley@example.com | 555-010-2000\n\nEducation\nUniversity of Waterloo, Bachelor of Mathematics in Statistics, 2025\n\nExperience\nData intern at Acme');
+  fs.writeFileSync(f, 'Riley Chen\nToronto | riley@example.com | 555-010-2000\n\nEducation\nNorthfield University, Bachelor of Mathematics in Statistics, 2025\n\nExperience\nData intern at Acme');
   const found = await a.win.evaluate((x) => window.agentBrowser.readResume(x), f);
   console.log(found);
   assert.equal(found.email, 'riley@example.com');
-  assert.match(found.school ?? '', /Waterloo/);
+  assert.match(found.school ?? '', /Northfield/);
   await a.ask(`what assignments are due this week on ${site.url}/canvas and help me complete them`);
   await a.win.waitForSelector('[data-testid="approval-card"] >> text=Which should I help with', { timeout: 60000 });
   await a.submit();

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { askRole, askRoleJson, callModelJson, resolveRole, type RoutingSettings } from './modelRouter';
-import { describeRisk, toolSandbox, type DeliverableItem, type ExecutionResult } from './toolSandbox';
+import { describeRisk, NO_SANDBOX_MESSAGE, toolSandbox, type DeliverableItem, type ExecutionResult } from './toolSandbox';
 import { mcpManager, type McpTool } from './mcpClient';
 import { UNTRUSTED_NOTE, type ApprovalRequest, type LogLevel, type WorkflowResult } from './agentContext';
 import { parseCsv } from './documents';
@@ -191,7 +191,10 @@ async function runScript(
   before: Map<string, number>,
   o: CodeOptions
 ): Promise<CodeResult> {
-  const langName = { python: 'Python 3 (standard library only)', node: 'Node.js (built-in modules only, CommonJS)', shell: 'zsh on macOS' }[language];
+  // No sandbox on this OS: say so once instead of writing code that is never run.
+  if (!(await toolSandbox.scriptsAvailable())) return { status: 'failed', output: NO_SANDBOX_MESSAGE, deliverables: [] };
+  const shellName = process.platform === 'win32' ? 'cmd.exe on Windows' : process.platform === 'darwin' ? 'zsh on macOS' : 'a POSIX shell on Linux';
+  const langName = { python: 'Python 3 (standard library only)', node: 'Node.js (built-in modules only, CommonJS)', shell: shellName }[language];
   let code = '';
   let last: ExecutionResult | null = null;
 
