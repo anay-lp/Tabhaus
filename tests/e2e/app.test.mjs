@@ -1051,3 +1051,26 @@ test('isolation: the test app never touches the real password file', async () =>
   assert.ok(creds.every((c) => /127\.0\.0\.1|localhost/.test(c.url)), `${creds.length} logins visible`);
   assert.ok(fs.existsSync(path.join(a.userData, 'agent-passwords.json')));
 });
+
+test('passwords: saved encrypted at rest, and an old plain file is encrypted on first read', async () => {
+  const file = path.join(a.userData, 'agent-passwords.json');
+  const secret = `pw-${Date.now()}-not-in-the-file`;
+  // Linux CI has no keyring: Chromium's basic store with an in-memory key still exercises the encrypted path.
+  await a.app.evaluate(({ safeStorage }) => process.platform === 'linux' && safeStorage.setUsePlainTextEncryption(true));
+  const saved = await a.win.evaluate((s) => window.agentBrowser.saveCredential({ name: 'enc', url: 'http://127.0.0.1/enc', username: 'enc-user', password: s }), secret);
+  try {
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), new RegExp(secret));
+    assert.match(fs.readFileSync(file, 'utf8'), /tabhaus-safestorage-v1/);
+    const creds = await a.win.evaluate(() => window.agentBrowser.getSavedCredentials());
+    assert.equal(creds.find((c) => c.id === saved.id)?.password, secret);
+
+    const before = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, JSON.stringify([...creds, { id: 'legacy', name: 'old', url: 'http://127.0.0.1/old', username: 'old', password: 'legacy-plain-pw', createdAt: new Date().toISOString() }]));
+    const again = await a.win.evaluate(() => window.agentBrowser.getSavedCredentials());
+    assert.ok(again.some((c) => c.password === 'legacy-plain-pw'));
+    await until(() => !fs.readFileSync(file, 'utf8').includes('legacy-plain-pw'), 'plain file re-encrypted', 3000);
+    fs.writeFileSync(file, before);
+  } finally {
+    await a.win.evaluate((id) => window.agentBrowser.deleteCredential(id), saved.id);
+  }
+});

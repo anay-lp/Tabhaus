@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { app } from 'electron';
+import { app, safeStorage } from 'electron';
 
 export interface SavedCredential {
   id: string;
@@ -17,6 +17,36 @@ export interface AutofillItem {
   name: string;
   value: string;
   count: number;
+}
+
+/**
+ * Saved passwords are encrypted with the OS credential store (Keychain on macOS, DPAPI on Windows,
+ * libsecret/kwallet on Linux) through Electron's safeStorage. Files written before this change are
+ * plain JSON; they are still read, and are rewritten encrypted the first time they are read.
+ */
+const ENCRYPTED_FORMAT = 'tabhaus-safestorage-v1';
+
+function canEncrypt(): boolean {
+  try {
+    return Boolean(safeStorage?.isEncryptionAvailable());
+  } catch {
+    return false;
+  }
+}
+
+export function encodeCredentialFile(credentials: SavedCredential[]): string {
+  const json = JSON.stringify(credentials, null, 2);
+  if (!canEncrypt()) return json;
+  return JSON.stringify({ format: ENCRYPTED_FORMAT, data: safeStorage.encryptString(json).toString('base64') });
+}
+
+export function decodeCredentialFile(raw: string): SavedCredential[] {
+  const parsed = JSON.parse(raw);
+  if (Array.isArray(parsed)) return parsed as SavedCredential[];
+  if (parsed?.format === ENCRYPTED_FORMAT && typeof parsed.data === 'string') {
+    return JSON.parse(safeStorage.decryptString(Buffer.from(parsed.data, 'base64'))) as SavedCredential[];
+  }
+  return [];
 }
 
 function extractHostname(urlOrHost: string): string {
@@ -64,12 +94,21 @@ export class PasswordManager {
     return Array.from(new Set([this.filePath, path.join(os.homedir(), '.agent-browser', 'agent-passwords.json')]));
   }
 
+  /** True when saved passwords are encrypted at rest on this computer. */
+  public isEncrypted(): boolean {
+    return canEncrypt();
+  }
+
   public async getCredentials(): Promise<SavedCredential[]> {
     for (const p of this.getCandidatePaths()) {
       try {
         const data = await fs.readFile(p, 'utf-8');
-        const parsed = JSON.parse(data) as SavedCredential[];
+        const parsed = decodeCredentialFile(data);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          // Encrypt a plain file left by an older version the first time it is read.
+          if (p === this.filePath && data.trimStart().startsWith('[') && canEncrypt()) {
+            await this.saveCredentials(parsed).catch(() => {});
+          }
           return parsed;
         }
       } catch {}
@@ -79,7 +118,7 @@ export class PasswordManager {
 
   public async saveCredentials(credentials: SavedCredential[]): Promise<void> {
     await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-    await fs.writeFile(this.filePath, JSON.stringify(credentials, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    await fs.writeFile(this.filePath, encodeCredentialFile(credentials), { encoding: 'utf-8', mode: 0o600 });
   }
 
   public async addCredential(
