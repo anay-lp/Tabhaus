@@ -10,6 +10,23 @@ Ask it to do things on the web ("find the cheapest flight to Denver next Friday"
 
 **Status:** early. Runs on macOS, Windows and Linux; macOS is the most tested (see [Limitations](#limitations)).
 
+## Download
+
+Get the latest installer from [Releases](https://github.com/anay-lp/ingle/releases/latest):
+
+| Computer | File |
+|---|---|
+| Windows 10/11 | `Ingle-Setup-<version>.exe` |
+| Mac with Apple silicon | `Ingle-<version>-mac-arm64.dmg` |
+| Linux | `Ingle-<version>-linux-x86_64.AppImage` or `Ingle-<version>-linux-amd64.deb` |
+
+Open it and a setup window walks you through the two steps: a model, and adding the extension to Edge or Chrome.
+
+- **Models are found for you.** Ingle uses models you already have in Ollama, LM Studio, Jan, GPT4All, the Hugging Face cache or Downloads, and starts Ollama when needed. No model yet? Install [Ollama](https://ollama.com/download), or drop a `.gguf` file into the models folder the setup window opens.
+- **The builds are not code-signed yet.** Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. On a Mac, if it says Ingle can't be opened, go to **System Settings > Privacy & Security** and click **Open Anyway**. The AppImage needs FUSE (`sudo apt install libfuse2` on Ubuntu 22.04 and later); the .deb does not.
+
+To build from source instead, follow the steps below.
+
 ## How it works
 
 ```

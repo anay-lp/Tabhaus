@@ -1,0 +1,62 @@
+name: Installers
+
+# Builds the Windows, macOS and Linux installers. On a pull request that touches packaging they are kept
+# as workflow artifacts; a version tag (v0.2.0) also puts them on a draft GitHub Release to publish by hand.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
+      - electron/**
+      - chrome/**
+      - assets/**
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run dist
+        env:
+          # Unsigned for now: no signing certificates are configured.
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Ingle $GITHUB_REF_NAME" --notes "Download the file for your computer: Ingle-Setup (Windows), the .dmg (Mac with Apple silicon), or the .AppImage or .deb (Linux). Then follow the setup window that opens."

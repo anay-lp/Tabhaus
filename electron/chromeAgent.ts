@@ -69,6 +69,10 @@ export class ChromeAgent {
     });
   }
 
+  public isConnected(): boolean {
+    return this.bridge.connected;
+  }
+
   private emitQueue(): void {
     this.bridge.notify('panel', { name: 'queue', payload: this.queue.map((q) => q.text) });
   }
@@ -176,11 +180,22 @@ export class ChromeAgent {
 const HOST = 'com.agentbrowser.host';
 export const EXTENSION_ID = 'nfjkkadfgcjepfhlipolnhbohjjlmanc';
 
-const hostScript = () => path.join(__dirname, '../chrome/host/host.cjs');
+/** The program to run: an AppImage runs from a new temporary mount each time, so use the AppImage file itself. */
+export const appExecutable = () => process.env.APPIMAGE || process.execPath;
 
-/** The launcher the browser runs: a shell script on macOS and Linux, a .cmd file on Windows. */
+/**
+ * The launcher the browser runs: a shell script on macOS and Linux, a .cmd file on Windows. The connector
+ * script is copied beside it, because an installed app keeps its own copy inside an archive (or, as an
+ * AppImage, in a folder that moves on every start).
+ */
 function writeLauncher(root: string): string {
   const socket = bridgeAddress(app.getPath('userData'));
+  const relay = path.join(root, 'host.cjs');
+  fs.copyFileSync(path.join(__dirname, '../chrome/host/host.cjs'), relay);
+  const launch = app.isPackaged ? [appExecutable(), '--headless'] : [process.execPath, path.join(__dirname, '..'), '--headless'];
+  fs.writeFileSync(path.join(root, 'launch.json'), JSON.stringify(launch));
+  const hostScript = () => relay;
+  const exe = appExecutable();
   // Test copies never start the real app.
   const noLaunch = Boolean(process.env.AGENT_BROWSER_TEST);
   if (isWindows) {
@@ -194,7 +209,7 @@ function writeLauncher(root: string): string {
         `set "AGENT_BROWSER_SOCKET=${v(socket)}"`,
         noLaunch ? 'set "AGENT_BROWSER_NO_LAUNCH=1"' : '',
         'set "ELECTRON_RUN_AS_NODE=1"',
-        `"${v(process.execPath)}" "${v(hostScript())}" %*`,
+        `"${v(exe)}" "${v(hostScript())}" %*`,
         '',
       ]
         .filter((l, i, a) => l || i === a.length - 1)
@@ -206,7 +221,7 @@ function writeLauncher(root: string): string {
   const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   fs.writeFileSync(
     script,
-    `#!/bin/sh\nAGENT_BROWSER_SOCKET=${q(socket)}${noLaunch ? ' AGENT_BROWSER_NO_LAUNCH=1' : ''} ELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(hostScript())}\n`,
+    `#!/bin/sh\nAGENT_BROWSER_SOCKET=${q(socket)}${noLaunch ? ' AGENT_BROWSER_NO_LAUNCH=1' : ''} ELECTRON_RUN_AS_NODE=1 exec ${q(exe)} ${q(hostScript())}\n`,
     { mode: 0o700 }
   );
   return script;
@@ -235,6 +250,22 @@ export function installHost(target: HostBrowser | { dir: string }): string {
   const file = path.join(dir, `${HOST}.json`);
   fs.writeFileSync(file, manifestFor(script));
   return file;
+}
+
+/** Browsers installed for this user (their data folder exists). */
+export function installedBrowsers(): HostBrowser[] {
+  return (['edge', 'chrome', 'chromium'] as const).filter((b) => fs.existsSync(browserDataDir(b)));
+}
+
+/**
+ * The extension, copied where the person can pick it in "Load unpacked". An installed app's own copy sits
+ * inside its install folder (or, as an AppImage, in a folder that moves on every start).
+ */
+export function prepareExtensionFolder(): string {
+  const src = path.join(__dirname, '../chrome/extension').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+  const dest = path.join(app.getPath('userData'), 'browser-extension');
+  fs.cpSync(src, dest, { recursive: true, force: true });
+  return dest;
 }
 
 /** True when this browser was connected before, so the connector is refreshed on every start. */

@@ -29,6 +29,7 @@ const zip = load('zip.js');
 const platform = load('platform.js');
 const { launchCommand } = load('mcpClient.js');
 const preflight = load('preflight.js');
+const discovery = load('modelDiscovery.js');
 const bwrapOk = linux && (() => {
   try {
     execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-all', 'true'], { stdio: 'ignore' });
@@ -199,6 +200,32 @@ test('platform: connector channel, MCP launch on Windows, and folders per OS', (
   assert.deepEqual(launchCommand('C:\\tools\\srv.exe', ['a'], 'win32'), ['C:\\tools\\srv.exe', ['a'], false]);
   assert.equal(platform.registryKey('edge', 'com.x'), 'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.x');
   if (linux) assert.match(platform.browserDataDir('edge'), /microsoft-edge$/);
+});
+
+test('models: Ollama models without Ollama running, GGUF files dropped in, and the best pick', async () => {
+  const home = tmp();
+  const man = path.join(home, '.ollama', 'models', 'manifests', 'registry.ollama.ai');
+  fs.mkdirSync(path.join(man, 'library', 'qwen3'), { recursive: true });
+  fs.writeFileSync(path.join(man, 'library', 'qwen3', '8b'), '{}');
+  fs.mkdirSync(path.join(man, 'someone', 'tiny'), { recursive: true });
+  fs.writeFileSync(path.join(man, 'someone', 'tiny', 'latest'), '{}');
+  assert.deepEqual((await discovery.findOllamaModels(home, {})).sort(), ['qwen3:8b', 'someone/tiny:latest']);
+
+  const userData = tmp();
+  const drop = await discovery.ensureDropFolder(userData);
+  assert.ok(fs.existsSync(path.join(drop, 'PUT MODELS HERE.txt')));
+  const big = (f) => { const fd = fs.openSync(f, 'w'); fs.ftruncateSync(fd, 60_000_000); fs.closeSync(fd); };
+  big(path.join(drop, 'Qwen3-8B-Q4_K_M.gguf'));
+  big(path.join(drop, 'mmproj-Qwen3.gguf'));
+  big(path.join(drop, 'Big-00002-of-00003.gguf'));
+  fs.writeFileSync(path.join(drop, 'tiny.gguf'), 'x');
+  const names = (await discovery.findGgufs(userData)).filter((g) => g.source === 'Ingle models folder').map((g) => g.name);
+  assert.deepEqual(names, ['Qwen3-8B-Q4_K_M.gguf']);
+
+  assert.equal(discovery.pickBestModel(['nomic-embed-text:latest', 'llama3.2:3b', 'qwen3:8b', 'qwen3:32b'], 16), 'qwen3:8b');
+  assert.equal(discovery.pickBestModel(['qwen3:8b', 'gemma4:26b-a4b-it-qat'], 32), 'gemma4:26b-a4b-it-qat');
+  assert.equal(discovery.pickBestModel(['nomic-embed-text'], 32), null);
+  assert.ok(discovery.memoryBudgetB(16e9) >= 8);
 });
 
 test('sandbox: risky code is recognised, ordinary code is not', () => {

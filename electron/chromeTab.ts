@@ -9,6 +9,11 @@ import { nativeImage, type WebContents } from 'electron';
 export class ChromeBridge extends EventEmitter {
   private sock: net.Socket | null = null;
   private seq = 0;
+
+  /** True while the extension's connector is attached. */
+  public get connected(): boolean {
+    return Boolean(this.sock);
+  }
   private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
   public listen(path: string): net.Server {

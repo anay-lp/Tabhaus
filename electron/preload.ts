@@ -218,6 +218,7 @@ const api = {
   removeMcpServer: (id: string) => ipcRenderer.invoke('mcp:remove-server', id),
   listMcpTools: () => ipcRenderer.invoke('mcp:list-tools'),
   getModelStatus: () => ipcRenderer.invoke('models:status'),
+  openModelsFolder: () => ipcRenderer.invoke('models:open-folder'),
   onAssistantFeed: (cb: (item: unknown) => void) => {
     const listener = (_: unknown, item: unknown) => cb(item);
     ipcRenderer.on('assistant:feed', listener);
