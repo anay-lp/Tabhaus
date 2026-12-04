@@ -119,13 +119,14 @@ if (app) {
 
   const r = await hello(false, 20_000);
   check('connector reaches the running app', Boolean(r && /"ready"/.test(r.reply)), r?.reply ?? 'no reply');
-  r?.proc.kill();
+  // The setup page polls every 2 seconds, so keep the connector attached while it looks.
   if (page) {
     const connected = await until(async () => /Connected/.test(await page.evaluate(() => document.getElementById('ext-status')?.textContent ?? '')), 10_000);
     check('setup window shows "Connected"', Boolean(connected));
     fs.mkdirSync('smoke-output', { recursive: true });
     await page.screenshot({ path: path.join('smoke-output', `${label}-setup.png`) }).catch(() => {});
   }
+  r?.proc.kill();
   await Promise.race([app.close().catch(() => {}), sleep(10_000)]);
   try {
     app.process().kill('SIGKILL');
