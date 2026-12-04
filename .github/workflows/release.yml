@@ -34,7 +34,8 @@ jobs:
       - run: npm ci
       - name: Add the Apple-silicon model engine (npm skips it on an Intel runner)
         if: runner.os == 'macOS'
-        run: npm install --no-save --force "@node-llama-cpp/mac-arm64-metal@$(node -p "require('node-llama-cpp/package.json').version")"
+        # Same version as node-llama-cpp itself (its package.json is not importable, so read the file).
+        run: npm install --no-save --force "@node-llama-cpp/mac-arm64-metal@$(node -p "JSON.parse(require('fs').readFileSync('node_modules/node-llama-cpp/package.json','utf8')).version")"
       - run: npm run dist
         env:
           # Unsigned for now: no signing certificates are configured.
