@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/** Where macOS, Windows and Linux keep the things Ingle looks for. One place, so nothing else guesses. */
+/** Where macOS, Windows and Linux keep the things Tabhaus looks for. One place, so nothing else guesses. */
 
 export const isMac = process.platform === 'darwin';
 export const isWindows = process.platform === 'win32';
@@ -29,7 +29,7 @@ export function findOnPath(name: string, envPath = process.env.PATH || process.e
 const firstExisting = (list: (string | undefined | null)[]) => list.find((f): f is string => Boolean(f) && fs.existsSync(f!)) ?? null;
 const winDir = (v: string) => process.env[v] || '';
 
-/** The Ollama program, if installed. Ingle only starts it when nothing is already serving on port 11434. */
+/** The Ollama program, if installed. Tabhaus only starts it when nothing is already serving on port 11434. */
 export function ollamaBinary(): string | null {
   if (isWindows) {
     return firstExisting([

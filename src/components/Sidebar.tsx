@@ -520,7 +520,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <header className="h-11 shrink-0 pl-3 pr-2 flex items-center gap-0.5 border-b border-line">
         <span className="flex items-center gap-2 min-w-0 flex-1">
           <Logo size={18} className="shrink-0" />
-          <span className="text-[13px] font-medium truncate">{currentSession.messages.length ? currentSession.title : 'Ingle'}</span>
+          <span className="text-[13px] font-medium truncate">{currentSession.messages.length ? currentSession.title : 'Tabhaus'}</span>
           <span className="flex items-center gap-1.5 text-[12px] text-mute shrink-0 whitespace-nowrap" role="status"><span className={`w-1.5 h-1.5 rounded-full ${STATUS[status].dot}`} />{STATUS[status].label}</span>
         </span>
         <button onClick={handleNewChat} title="New chat" aria-label="New chat" className={iconBtn}><Plus className="w-4 h-4" /></button>

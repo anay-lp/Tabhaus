@@ -364,7 +364,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     { id: 'ai', url: 'agent://ai', label: 'AI & Models', icon: Sparkles },
     { id: 'computer', url: 'agent://computer', label: 'Computer & Memory', icon: Cpu },
     { id: 'performance', url: 'agent://performance', label: 'Performance', icon: Gauge },
-    { id: 'about', url: 'agent://about', label: 'About Ingle', icon: Info },
+    { id: 'about', url: 'agent://about', label: 'About Tabhaus', icon: Info },
   ];
 
   const renderSearchEngineSection = () => (
@@ -2629,7 +2629,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <Globe className="w-6 h-6 text-cyan-600" />
                 </div>
                 <div>
-                  <h2 className="text-xl font-bold">Ingle</h2>
+                  <h2 className="text-xl font-bold">Tabhaus</h2>
                   <p
                     className={`text-xs mt-1 leading-relaxed ${
                       isLight ? 'text-slate-600' : 'text-zinc-400'

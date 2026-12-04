@@ -65,4 +65,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Ingle $GITHUB_REF_NAME" --notes "Download the file for your computer: Ingle-Setup (Windows), the arm64 .dmg (Mac with Apple silicon) or x64 .dmg (Intel Mac), or the .AppImage or .deb (Linux). Then follow the setup window that opens."
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Tabhaus $GITHUB_REF_NAME" --notes "Download the file for your computer: Tabhaus-Setup (Windows), the arm64 .dmg (Mac with Apple silicon) or x64 .dmg (Intel Mac), or the .AppImage or .deb (Linux). Then follow the setup window that opens."

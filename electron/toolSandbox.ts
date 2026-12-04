@@ -42,11 +42,11 @@ export interface RunOptions {
 const MAX_OUTPUT = 400_000;
 const SEATBELT = '/usr/bin/sandbox-exec';
 
-/** Shown when this OS has no sandbox Ingle can use. Agent-written code is not run unsandboxed. */
+/** Shown when this OS has no sandbox Tabhaus can use. Agent-written code is not run unsandboxed. */
 export const NO_SANDBOX_MESSAGE =
   process.platform === 'win32'
-    ? 'Running scripts is turned off on Windows for now: Ingle has no sandbox there yet, and scripts would be able to read all your files.'
-    : 'Running scripts is turned off because no sandbox is available. Install bubblewrap (for example "sudo apt install bubblewrap"), then restart Ingle.';
+    ? 'Running scripts is turned off on Windows for now: Tabhaus has no sandbox there yet, and scripts would be able to read all your files.'
+    : 'Running scripts is turned off because no sandbox is available. Install bubblewrap (for example "sudo apt install bubblewrap"), then restart Tabhaus.';
 
 type Boundary = 'seatbelt' | 'bwrap' | null;
 let boundaryProbe: Promise<Boundary> | null = null;
@@ -264,7 +264,7 @@ export class ToolSandbox {
 
   /** False on Windows, and on Linux without a working bubblewrap: agent-written code is then refused. */
   public async scriptsAvailable(): Promise<boolean> {
-    return (await osBoundary()) !== null || process.env.INGLE_ALLOW_UNSANDBOXED_SCRIPTS === '1';
+    return (await osBoundary()) !== null || process.env.TABHAUS_ALLOW_UNSANDBOXED_SCRIPTS === '1';
   }
 
   private async run(cmd: string, args: string[], extraEnv: NodeJS.ProcessEnv, opts: RunOptions): Promise<ExecutionResult> {
@@ -273,7 +273,7 @@ export class ToolSandbox {
     const started = Date.now();
     const boundary = await osBoundary();
     const sandboxed = boundary !== null;
-    if (!sandboxed && process.env.INGLE_ALLOW_UNSANDBOXED_SCRIPTS !== '1') {
+    if (!sandboxed && process.env.TABHAUS_ALLOW_UNSANDBOXED_SCRIPTS !== '1') {
       return { success: false, stdout: '', stderr: NO_SANDBOX_MESSAGE, exitCode: null, durationMs: 0, sandboxed: false };
     }
     const env: NodeJS.ProcessEnv = {

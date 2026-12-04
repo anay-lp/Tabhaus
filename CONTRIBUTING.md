@@ -1,6 +1,6 @@
-# Contributing to Ingle
+# Contributing to Tabhaus
 
-Thanks for helping. Ingle is young, so small fixes and honest bug reports are as valuable as features.
+Thanks for helping. Tabhaus is young, so small fixes and honest bug reports are as valuable as features.
 
 ## Get it running
 
@@ -16,7 +16,7 @@ The end-to-end suite needs no model and no network. On Linux, run it under a vir
 
 ## Good places to start
 
-Issues labelled [`good first issue`](https://github.com/anay-lp/ingle/labels/good%20first%20issue) are small and self-contained. Bigger open areas:
+Issues labelled [`good first issue`](https://github.com/anay-lp/tabhaus/labels/good%20first%20issue) are small and self-contained. Bigger open areas:
 
 - **Linux and Windows.** Connector registration paths, a Windows registry entry, and a sandbox for scripts (bubblewrap or firejail on Linux).
 - **Encrypted password storage** using the OS keychain.

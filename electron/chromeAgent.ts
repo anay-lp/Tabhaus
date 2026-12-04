@@ -228,7 +228,7 @@ function writeLauncher(root: string): string {
 }
 
 const manifestFor = (script: string) =>
-  JSON.stringify({ name: HOST, description: 'Ingle', path: script, type: 'stdio', allowed_origins: [`chrome-extension://${EXTENSION_ID}/`] }, null, 2);
+  JSON.stringify({ name: HOST, description: 'Tabhaus', path: script, type: 'stdio', allowed_origins: [`chrome-extension://${EXTENSION_ID}/`] }, null, 2);
 
 /**
  * Registers the local connector for this extension only. Returns the manifest path.

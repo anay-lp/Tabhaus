@@ -1,37 +1,37 @@
-<p align="center"><img src="assets/logo.svg" width="96" alt="Ingle logo"></p>
+<p align="center"><img src="assets/logo.svg" width="96" alt="Tabhaus logo"></p>
 
-# Ingle
+# Tabhaus
 
 A private AI agent that lives in your browser's side panel and does its thinking on your own computer. You bring the model: Ollama, llama.cpp, LM Studio, or any OpenAI-compatible endpoint.
 
 Ask it to do things on the web ("find the cheapest flight to Denver next Friday", "summarize this thread", "what's due this week on my course site") and it plans, opens pages, reads, clicks and types in a background tab while you watch. Anything that sends, submits, buys or deletes stops and asks you first.
 
-> *Ingle* is an old word for the fire on the home hearth. The logo is a roof over an ember: your agent, kept at home.
+> *Tabhaus*: your browser tabs, at home on your own machine. The logo is a browser tab shaped like a house, with the cursor your agent drives. (Formerly called Ingle.)
 
 **Status:** early. Runs on macOS, Windows and Linux; macOS is the most tested (see [Limitations](#limitations)).
 
 ## Download
 
-Get the latest installer from [Releases](https://github.com/anay-lp/ingle/releases/latest):
+Get the latest installer from [Releases](https://github.com/anay-lp/tabhaus/releases/latest):
 
 | Computer | File |
 |---|---|
-| Windows 10/11 | `Ingle-Setup-<version>.exe` |
-| Mac with Apple silicon | `Ingle-<version>-mac-arm64.dmg` |
-| Intel Mac | `Ingle-<version>-mac-x64.dmg` |
-| Linux | `Ingle-<version>-linux-x86_64.AppImage` or `Ingle-<version>-linux-amd64.deb` |
+| Windows 10/11 | `Tabhaus-Setup-<version>.exe` |
+| Mac with Apple silicon | `Tabhaus-<version>-mac-arm64.dmg` |
+| Intel Mac | `Tabhaus-<version>-mac-x64.dmg` |
+| Linux | `Tabhaus-<version>-linux-x86_64.AppImage` or `Tabhaus-<version>-linux-amd64.deb` |
 
 Open it and a setup window walks you through the two steps: a model, and adding the extension to Edge or Chrome.
 
-- **Models are found for you.** Ingle uses models you already have in Ollama, LM Studio, Jan, GPT4All, the Hugging Face cache or Downloads, and starts Ollama when needed. No model yet? Install [Ollama](https://ollama.com/download), or drop a `.gguf` file into the models folder the setup window opens.
-- **The builds are not code-signed yet.** Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. On a Mac, if it says Ingle can't be opened, go to **System Settings > Privacy & Security** and click **Open Anyway**. The AppImage needs FUSE (`sudo apt install libfuse2` on Ubuntu 22.04 and later); the .deb does not.
+- **Models are found for you.** Tabhaus uses models you already have in Ollama, LM Studio, Jan, GPT4All, the Hugging Face cache or Downloads, and starts Ollama when needed. No model yet? Install [Ollama](https://ollama.com/download), or drop a `.gguf` file into the models folder the setup window opens.
+- **The builds are not code-signed yet.** Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. On a Mac, if it says Tabhaus can't be opened, go to **System Settings > Privacy & Security** and click **Open Anyway**. The AppImage needs FUSE (`sudo apt install libfuse2` on Ubuntu 22.04 and later); the .deb does not.
 
 To build from source instead, follow the steps below.
 
 ## How it works
 
 ```
-Edge / Chrome side panel  ──native messaging──▶  Ingle service (Electron, headless)  ──HTTP──▶  your model
+Edge / Chrome side panel  ──native messaging──▶  Tabhaus service (Electron, headless)  ──HTTP──▶  your model
  (chrome/extension)                               (electron/)                                  (Ollama, llama.cpp…)
 ```
 
@@ -66,7 +66,7 @@ Then pull the model (a download of many gigabytes):
 ollama pull gemma4:26b-a4b-it-qat
 ```
 
-Ingle starts `ollama serve` itself if it is installed and not already running. For less memory, try `gemma4:12b-it-qat` or `qwen3:8b`.
+Tabhaus starts `ollama serve` itself if it is installed and not already running. For less memory, try `gemma4:12b-it-qat` or `qwen3:8b`.
 
 **llama.cpp**
 
@@ -81,26 +81,28 @@ llama-server -m /path/to/model.gguf --port 8080 --jinja -c 16384
 ### 2. Install and build
 
 ```bash
-git clone https://github.com/anay-lp/ingle.git
+git clone https://github.com/anay-lp/tabhaus.git
 ```
 
 ```bash
-cd ingle && npm install && npm run build
+cd tabhaus && npm install && npm run build
 ```
 
 The first `npm start` downloads Electron (about 100 MB), so it takes a minute. `npm start` rebuilds every time; that is expected.
 
 ### 3. Choose your model
 
-Either open the app (`npm start`) and go to **Settings > AI & Models**, or set environment variables before the first run (`export INGLE_MODEL=qwen3:8b` on macOS and Linux, `$env:INGLE_MODEL = "qwen3:8b"` in Windows PowerShell):
+Either open the app (`npm start`) and go to **Settings > AI & Models**, or set environment variables before the first run (`export TABHAUS_MODEL=qwen3:8b` on macOS and Linux, `$env:TABHAUS_MODEL = "qwen3:8b"` in Windows PowerShell):
 
 | Variable | Default | Example |
 |---|---|---|
-| `INGLE_BASE_URL` | `http://localhost:11434/v1` | `http://localhost:8080/v1` |
-| `INGLE_MODEL` | `gemma4:26b-a4b-it-qat` | `qwen3:8b` |
-| `INGLE_API_KEY` | empty | only if your endpoint needs one |
+| `TABHAUS_BASE_URL` | `http://localhost:11434/v1` | `http://localhost:8080/v1` |
+| `TABHAUS_MODEL` | `gemma4:26b-a4b-it-qat` | `qwen3:8b` |
+| `TABHAUS_API_KEY` | empty | only if your endpoint needs one |
 
-Settings saved in the app win over these variables. With auto-detect on (the default), Ingle also finds Ollama, llama-server and LM Studio running on this computer and can use a separate vision or coding model for those steps. Seeing screenshots needs a vision-capable model.
+The old `INGLE_*` names still work.
+
+Settings saved in the app win over these variables. With auto-detect on (the default), Tabhaus also finds Ollama, llama-server and LM Studio running on this computer and can use a separate vision or coding model for those steps. Seeing screenshots needs a vision-capable model.
 
 > Ollama tip: some default tags reject structured output (HTTP 501). If planning fails, use a `-qat` or other GGUF-based tag.
 
@@ -119,7 +121,7 @@ Settings saved in the app win over these variables. With auto-detect on (the def
 
    On macOS and Linux this writes a small file into the browser's settings folder. On Windows it adds a registry entry for your user (`HKCU\Software\Microsoft\Edge\NativeMessagingHosts` or `HKCU\Software\Google\Chrome\NativeMessagingHosts`); no administrator rights are needed. Chromium on Linux uses `--connect-chromium`.
 
-3. Click the Ingle icon in the toolbar to open the side panel. From now on the panel starts the service by itself.
+3. Click the Tabhaus icon in the toolbar to open the side panel. From now on the panel starts the service by itself.
 
 The connector points at this folder. If you move or re-clone it, run step 2 again.
 

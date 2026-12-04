@@ -582,7 +582,7 @@ Respond with ONLY a JSON object:
     if (!response) {
       if (isHelp) {
         response =
-          "I am Ingle, your private AI agent. I work entirely on this computer: I can research the web, operate websites, write and run code, create documents and spreadsheets, remember things, and run tasks on a schedule. What would you like me to do?";
+          "I am Tabhaus, your private AI agent. I work entirely on this computer: I can research the web, operate websites, write and run code, create documents and spreadsheets, remember things, and run tasks on a schedule. What would you like me to do?";
       } else {
         response =
           "Hello! I am your AI browser assistant. I'm ready to help you search the web, visit websites, fill out forms, research topics, or automate browser tasks. What would you like to do?";

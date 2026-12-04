@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Ingle",
+  "name": "Tabhaus",
   "version": "0.1.0",
   "description": "Your private AI agent. It runs on a local model on this computer, so nothing you do leaves your machine.",
   "icons": {
@@ -21,7 +21,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Ingle",
+    "default_title": "Tabhaus",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png",
