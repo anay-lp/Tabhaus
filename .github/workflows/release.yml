@@ -20,7 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # macos-15-intel: the Apple-silicon pool (macos-latest) kept cancelling jobs for lack of capacity.
+        # It still builds both Mac installers.
+        os: [windows-latest, macos-15-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -30,6 +32,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Add the Apple-silicon model engine (npm skips it on an Intel runner)
+        if: runner.os == 'macOS'
+        run: npm install --no-save --force "@node-llama-cpp/mac-arm64-metal@$(node -p "require('node-llama-cpp/package.json').version")"
       - run: npm run dist
         env:
           # Unsigned for now: no signing certificates are configured.
@@ -59,4 +64,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Ingle $GITHUB_REF_NAME" --notes "Download the file for your computer: Ingle-Setup (Windows), the .dmg (Mac with Apple silicon), or the .AppImage or .deb (Linux). Then follow the setup window that opens."
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Ingle $GITHUB_REF_NAME" --notes "Download the file for your computer: Ingle-Setup (Windows), the arm64 .dmg (Mac with Apple silicon) or x64 .dmg (Intel Mac), or the .AppImage or .deb (Linux). Then follow the setup window that opens."

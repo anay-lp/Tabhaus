@@ -18,6 +18,7 @@ Get the latest installer from [Releases](https://github.com/anay-lp/ingle/releas
 |---|---|
 | Windows 10/11 | `Ingle-Setup-<version>.exe` |
 | Mac with Apple silicon | `Ingle-<version>-mac-arm64.dmg` |
+| Intel Mac | `Ingle-<version>-mac-x64.dmg` |
 | Linux | `Ingle-<version>-linux-x86_64.AppImage` or `Ingle-<version>-linux-amd64.deb` |
 
 Open it and a setup window walks you through the two steps: a model, and adding the extension to Edge or Chrome.

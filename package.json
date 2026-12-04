@@ -66,7 +66,8 @@
       "chrome/host/**",
       "assets/**",
       "!node_modules/@node-llama-cpp/*cuda*/**",
-      "!node_modules/@node-llama-cpp/*arm*/**",
+      "!node_modules/@node-llama-cpp/linux-arm*/**",
+      "!node_modules/@node-llama-cpp/win-arm*/**",
       "!node_modules/node-llama-cpp/llama/llama.cpp/**",
       "!node_modules/@napi-rs/**",
       "!node_modules/pdfjs-dist/{web,image_decoders,types,build}/**",
@@ -87,7 +88,8 @@
         {
           "target": "dmg",
           "arch": [
-            "arm64"
+            "arm64",
+            "x64"
           ]
         }
       ],
