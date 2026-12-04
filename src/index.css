@@ -1,0 +1,197 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Solid neutral surfaces, ink as the primary action, the logo's ember as the only colour. */
+  --bg: #111110; --panel: #181817; --raise: #222220; --line: rgba(255, 255, 255, 0.08);
+  --ink: #ededeb; --mute: #8e8d88; --accent: #ededeb; --accent-ink: #111110; --accent-soft: rgba(255, 255, 255, 0.07);
+  --ember: #eaa23f;
+  --ok: #7cc49a; --warn: #e5b45c; --warn-soft: rgba(229, 180, 92, 0.12); --bad: #ee8a80;
+  --chrome: #0b0b0a;
+  color-scheme: dark;
+}
+html.light {
+  --bg: #fafaf9; --panel: #ffffff; --raise: #f1f1ef; --line: rgba(24, 24, 20, 0.1);
+  --ink: #1b1b19; --mute: #6c6b66; --accent: #1b1b19; --accent-ink: #ffffff; --accent-soft: rgba(24, 24, 20, 0.06);
+  --ember: #b9690c;
+  --ok: #1d7a4c; --warn: #8a5a00; --warn-soft: rgba(200, 140, 0, 0.12); --bad: #b3261e;
+  --chrome: #ececea;
+  color-scheme: light;
+}
+html.theme-midnight { --bg: #080e1e; --panel: #0d1630; --raise: #142042; --line: rgba(125, 211, 252, 0.14); --accent: #5cc8ff; --accent-ink: #04121f; --accent-soft: rgba(92, 200, 255, 0.14); --chrome: #050914; }
+html.theme-amethyst { --bg: #120c1c; --panel: #1a1228; --raise: #241a38; --line: rgba(216, 180, 254, 0.14); --accent: #c9a2ff; --accent-ink: #1a0c2e; --accent-soft: rgba(201, 162, 255, 0.14); --chrome: #0b0712; }
+
+:focus-visible { outline: 2px solid var(--ember); outline-offset: 1px; }
+body { font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
+.tnum { font-variant-numeric: tabular-nums; }
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline: none; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(161, 161, 170, 0.45);
+}
+
+/* Light Mode Overrides (Crisp Pure White Chrome, Zero Grey Bar) */
+html.light,
+html.light body,
+html.light #root,
+html.light .theme-root {
+  background-color: var(--bg) !important;
+  color: var(--ink) !important;
+}
+
+html.light .theme-chrome {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+html.light .theme-tab-active {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
+}
+
+html.light .theme-tab-inactive {
+  color: #64748b !important;
+}
+html.light .theme-tab-inactive:hover {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+html.light .theme-omnibox {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+html.light .theme-omnibox::placeholder {
+  color: #94a3b8 !important;
+}
+
+html.light .theme-sidebar {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+/* Midnight Blue Theme */
+html.theme-midnight,
+html.theme-midnight body,
+html.theme-midnight #root,
+html.theme-midnight .theme-root {
+  background-color: #060913 !important;
+  color: #f0f9ff !important;
+}
+
+html.theme-midnight .theme-chrome {
+  background-color: #080e1e !important;
+  border-color: rgba(56, 189, 248, 0.2) !important;
+  color: #f0f9ff !important;
+}
+
+html.theme-midnight .theme-tab-active {
+  background-color: #0f1a35 !important;
+  border-color: rgba(56, 189, 248, 0.4) !important;
+  color: #38bdf8 !important;
+}
+
+html.theme-midnight .theme-tab-inactive {
+  color: #7dd3fc !important;
+}
+html.theme-midnight .theme-tab-inactive:hover {
+  background-color: #0c152a !important;
+}
+
+html.theme-midnight .theme-omnibox {
+  background-color: #0b1326 !important;
+  border-color: rgba(56, 189, 248, 0.3) !important;
+  color: #f0f9ff !important;
+}
+
+/* Sunset Amethyst Theme */
+html.theme-amethyst,
+html.theme-amethyst body,
+html.theme-amethyst #root,
+html.theme-amethyst .theme-root {
+  background-color: #0d0814 !important;
+  color: #faf5ff !important;
+}
+
+html.theme-amethyst .theme-chrome {
+  background-color: #130c20 !important;
+  border-color: rgba(168, 85, 247, 0.2) !important;
+  color: #faf5ff !important;
+}
+
+html.theme-amethyst .theme-tab-active {
+  background-color: #1e1333 !important;
+  border-color: rgba(168, 85, 247, 0.4) !important;
+  color: #c084fc !important;
+}
+
+html.theme-amethyst .theme-tab-inactive {
+  color: #d8b4fe !important;
+}
+html.theme-amethyst .theme-tab-inactive:hover {
+  background-color: #180e2b !important;
+}
+
+html.theme-amethyst .theme-omnibox {
+  background-color: #180f28 !important;
+  border-color: rgba(168, 85, 247, 0.3) !important;
+  color: #faf5ff !important;
+}
+
+/* Fliqlo 3D Flip Clock Animations */
+@keyframes flipTop {
+  0% {
+    transform: rotateX(0deg);
+  }
+  100% {
+    transform: rotateX(-90deg);
+  }
+}
+
+@keyframes flipBottom {
+  0% {
+    transform: rotateX(90deg);
+  }
+  100% {
+    transform: rotateX(0deg);
+  }
+}
+
+.animate-flipTop {
+  animation: flipTop 0.28s cubic-bezier(0.37, 0, 0.63, 1) forwards;
+}
+
+.animate-flipBottom {
+  animation: flipBottom 0.28s cubic-bezier(0.37, 0, 0.63, 1) 0.25s forwards;
+}
+

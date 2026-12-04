@@ -1,0 +1,35 @@
+# Dependencies and builds
+node_modules/
+dist/
+dist-electron/
+chrome/extension/panel/
+*.node
+out/
+release/
+
+# Local models (large, user-provided)
+models/*
+!models/.gitkeep
+*.gguf
+
+# Secrets and personal data: never commit
+.env
+.env.*
+*.pem
+*.key
+*.crx
+agent-passwords*.json
+*-settings.json
+browser-history.json
+*.sqlite
+*.db
+chrome/extension.id
+
+# Logs and OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.rename-backup-*/

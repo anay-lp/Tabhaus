@@ -1,0 +1,363 @@
+import { BrowserWindow } from 'electron';
+import { askRole, askRoleJson, type RoutingSettings } from './modelRouter';
+import { safeExecute } from './agentVisuals';
+import { scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } from './agentContext';
+import { safeHttpUrl } from './browserLoop';
+
+export interface ResearchSource {
+  title: string;
+  url: string;
+  text: string;
+}
+
+export interface ResearchOptions {
+  settings: RoutingSettings;
+  signal: AbortSignal;
+  memory?: string;
+  maxSources?: number;
+  log(level: LogLevel, message: string): void;
+  progress(message: string): void;
+  takeGuidance(): string;
+}
+
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+
+const decode = (s: string) =>
+  s
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&#x27;/g, "'").replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export interface SearchHit {
+  title: string;
+  url: string;
+}
+
+export function parseSearchHtml(html: string): SearchHit[] {
+  const hits: SearchHit[] = [];
+  const push = (rawHref: string, rawTitle: string) => {
+    let href = rawHref.replace(/&amp;/g, '&');
+    try {
+      const u = new URL(href, 'https://duckduckgo.com');
+      const target = u.searchParams.get('uddg');
+      if (target) href = target;
+      const bing = /bing\.com$/.test(u.hostname) && u.pathname.startsWith('/ck/') ? u.searchParams.get('u') : null;
+      if (bing?.startsWith('a1')) href = Buffer.from(bing.slice(2), 'base64url').toString('utf8');
+    } catch {
+      return;
+    }
+    const safe = /^https?:/i.test(href) ? safeHttpUrl(href) : null;
+    const title = decode(rawTitle);
+    if (!safe || !title || /duckduckgo\.com\/y\.js|\/\/(www\.)?(bing|duckduckgo)\.com\//.test(safe)) return;
+    if (!hits.some((h) => h.url === safe)) hits.push({ title, url: safe });
+  };
+  for (const m of html.matchAll(/<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*>[\s\S]*?<\/a>/gi)) {
+    const href = m[0].match(/href="([^"]+)"/i)?.[1];
+    if (href) push(href, m[0]);
+  }
+  for (const m of html.matchAll(/<li class="b_algo"[\s\S]*?<h2[^>]*>\s*<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) push(m[1], m[2]);
+  return hits;
+}
+
+/** Engines that asked automated searches to stop are left alone for a while. */
+const resting = new Map<string, number>();
+
+async function searchPage(url: string, signal: AbortSignal): Promise<SearchHit[]> {
+  const host = new URL(url).host;
+  if ((resting.get(host) ?? 0) > Date.now()) return [];
+  const res = await fetch(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' }, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+  const hits = parseSearchHtml(await res.text());
+  if (!hits.length || res.status === 429 || res.status === 202) resting.set(host, Date.now() + 15 * 60_000);
+  return hits;
+}
+
+async function searchJson(url: string, pick: (j: any) => Array<{ title?: string; url?: string }>, signal: AbortSignal): Promise<SearchHit[]> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+  if (!res.ok) return [];
+  return pick(await res.json())
+    .map((h) => ({ title: decode(h.title ?? ''), url: safeHttpUrl(h.url ?? '') ?? '' }))
+    .filter((h) => h.title && h.url);
+}
+
+const ACADEMIC = /\b(stud(y|ies)|papers?|research|journal|clinical|evidence|trial|thesis|scientific|peer.reviewed)\b/i;
+const TECH = /\b(software|programming|startup|open.?source|developer|api|llm|ai model|framework)\b/i;
+
+/** Free, keyless search: a SearXNG on this computer if there is one, then public engines, then open catalogues. */
+export async function webSearch(query: string, signal: AbortSignal): Promise<SearchHit[]> {
+  const q = encodeURIComponent(query);
+  const quiet = (p: Promise<SearchHit[]>) => p.catch((err) => {
+    if (signal.aborted) throw err;
+    return [] as SearchHit[];
+  });
+  if (process.env.AGENT_BROWSER_SEARCH_URL) return quiet(searchPage(process.env.AGENT_BROWSER_SEARCH_URL.replace('%s', q), signal));
+  const own = await quiet(searchJson(`http://127.0.0.1:8888/search?format=json&q=${q}`, (j) => (Array.isArray(j?.results) ? j.results : []), signal));
+  if (own.length) return own;
+  const [web, extra] = await Promise.all([
+    // A script gets refused or fed unrelated results; a real browser window gets what a person would.
+    Promise.all(['https://duckduckgo.com/?q=', 'https://www.bing.com/search?q='].map((e) => quiet(searchInWindow(e + q, signal)))).then(([a, b]) => {
+      const both = a.flatMap((h, n) => (b[n] ? [h, b[n]] : [h])).concat(b.slice(a.length));
+      const unique = both.filter((h, n) => both.findIndex((x) => x.url === h.url) === n);
+      const good = unique.filter((h) => onTopic(query, { title: h.title, text: h.url }));
+      return good.length >= 3 ? good : unique;
+    }),
+    ACADEMIC.test(query)
+      ? quiet(searchJson(`https://api.crossref.org/works?rows=4&query=${q}`, (j) => j.message.items.map((x: { title?: string[]; URL?: string }) => ({ title: x.title?.[0], url: x.URL })), signal))
+      : TECH.test(query)
+        ? quiet(searchJson(`https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=4&query=${q}`, (j) => j.hits, signal))
+        : Promise.resolve([]),
+  ]);
+  const all = [...web.slice(0, 5), ...extra, ...web.slice(5)];
+  if (all.length >= 4) return all;
+  const wiki = await quiet(searchJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch=${q}`, (j) => j.query.search.map((x: { title: string }) => ({ title: x.title, url: `https://en.wikipedia.org/wiki/${encodeURIComponent(x.title.replace(/ /g, '_'))}` })), signal));
+  return [...all, ...wiki];
+}
+
+/** The same search page in a hidden window, for engines that only draw results in a browser. Never answers a human check. */
+async function searchInWindow(url: string, signal: AbortSignal): Promise<SearchHit[]> {
+  const win = new BrowserWindow({ show: false, webPreferences: { partition: 'agent-research', sandbox: true, contextIsolation: true, nodeIntegration: false, images: false } });
+  try {
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    await Promise.race([win.loadURL(url).catch(() => {}), sleep(12_000, signal)]);
+    if (signal.aborted || win.isDestroyed()) return [];
+    for (let i = 0; i < 8 && !signal.aborted && !win.isDestroyed(); i++) {
+      const raw = (await safeExecute<SearchHit[]>(win.webContents, `Array.from(document.querySelectorAll('a[data-testid="result-title-a"], li.b_algo h2 a, a.result__a')).map((a) => ({ title: a.innerText.trim(), url: a.href }))`, 3000)) ?? [];
+      const hits = parseSearchHtml(raw.map((h) => `<a class="result__a" href="${h.url.replace(/&/g, '&amp;').replace(/"/g, '%22')}">${h.title.replace(/</g, '&lt;')}</a>`).join(''));
+      if (hits.length) return hits;
+      await sleep(600, signal);
+    }
+    return [];
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+/** Reads one page in a hidden, throwaway window that has none of the user's cookies or logins. */
+export async function readPageIsolated(url: string, signal: AbortSignal): Promise<ResearchSource | null> {
+  if (signal.aborted || !safeHttpUrl(url)) return null;
+  const win = new BrowserWindow({
+    show: false,
+    width: 1200,
+    height: 900,
+    webPreferences: { partition: 'agent-research', sandbox: true, contextIsolation: true, nodeIntegration: false, images: false },
+  });
+  const wc = win.webContents;
+  wc.setAudioMuted(true);
+  wc.setUserAgent(UA);
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.session.setPermissionRequestHandler((_w, _p, cb) => cb(false));
+  if (!wc.session.listenerCount('will-download')) wc.session.on('will-download', (e) => e.preventDefault());
+  const onAbort = () => !win.isDestroyed() && win.destroy();
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    await Promise.race([wc.loadURL(url).catch(() => {}), sleep(14_000, signal)]);
+    if (win.isDestroyed()) return null;
+    const grab = () =>
+      safeExecute<{ title: string; text: string }>(
+        wc,
+        `(() => {
+          const root = (document.querySelector('article, main, [role="main"], #content') || document.body).cloneNode(true);
+          root.querySelectorAll('script, style, nav, footer, aside, noscript, svg, form, [aria-hidden="true"]').forEach((e) => e.remove());
+          const lines = (root.innerText || root.textContent || '').split('\\n').map((l) => l.replace(/\\s+/g, ' ').trim()).filter((l) => l.length > 2);
+          return { title: document.title, text: lines.join('\\n').slice(0, 12000) };
+        })()`,
+        4000
+      );
+    let page = await grab();
+    if ((page?.text.length ?? 0) < 300) {
+      await sleep(1500, signal);
+      if (win.isDestroyed()) return null;
+      page = (await grab()) ?? page;
+    }
+    if (!page || page.text.length < 120) return null;
+    // Search results are written by strangers: lines that give an AI orders never reach the model.
+    return { title: page.title || url, url: wc.getURL() || url, text: scrubUntrusted(page.text).text };
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(size, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        out[i] = await fn(items[i]);
+      }
+    })
+  );
+  return out;
+}
+
+/** Keeps only notes whose numbers really appear on the page. */
+export function groundedFacts(facts: string[], text: string): string[] {
+  const numbers = new Set((text.match(/\d[\d,.]*/g) || []).map((n) => n.replace(/[,.]+$/, '').replace(/,/g, '')));
+  return facts
+    .map((f) => f.trim())
+    .filter((f) => f.length > 3 && !/^"?none\b/i.test(f))
+    .filter((f) => (f.match(/\d[\d,.]*/g) || []).every((n) => numbers.has(n.replace(/[,.]+$/, '').replace(/,/g, ''))));
+}
+
+/** Drops citations to sources that do not exist. */
+export function cleanCitations(md: string, count: number): string {
+  return md.replace(/\s?\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\](?!\()/g, (_m, nums: string) => {
+    const ok = [...new Set(nums.split(',').map((n) => parseInt(n, 10)))].filter((n) => n >= 1 && n <= count);
+    return ok.length ? ' ' + ok.map((n) => `[${n}]`).join('') : '';
+  });
+}
+
+const COMMON = new Set('what which who whom when where why how the and for with that this from are was were is has have had does did can could would should about into over than then them they their there most best least between latest current'.split(' '));
+
+export function keywords(text: string): string[] {
+  return [...new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).filter((w) => !COMMON.has(w)))];
+}
+
+/** A page that shares almost no words with the question is a bad search hit, whatever the model says. */
+export function onTopic(question: string, page: { title: string; text: string }): boolean {
+  const words = keywords(question);
+  if (!words.length) return true;
+  const hay = `${page.title} ${page.text}`.toLowerCase();
+  const hits = words.filter((w) => hay.includes(w.length > 5 ? w.slice(0, w.length - 2) : w)).length;
+  return hits >= Math.min(2, Math.ceil(words.length / 3));
+}
+
+/** Small models forget to cite. Adds [n] to sentences whose wording clearly comes from one source's notes. */
+export function ensureCitations(md: string, notes: string[]): string {
+  const bags = notes.map((n) => new Set(keywords(n)));
+  return md
+    .split('\n')
+    .map((line) => {
+      if (/^\s*(#|```|\|?[\s:|-]+$)/.test(line) || /\[\d+\]/.test(line)) return line;
+      const words = keywords(line);
+      if (words.length < 4) return line;
+      const scored = bags.map((b, i) => ({ n: i + 1, s: words.filter((w) => b.has(w)).length / words.length })).sort((x, y) => y.s - x.s);
+      const top = scored.filter((x) => x.s >= 0.5 && x.s >= scored[0].s - 0.1).slice(0, 2).sort((x, y) => x.n - y.n);
+      if (!top.length) return line;
+      const mark = top.map((t) => `[${t.n}]`).join('');
+      return /\|\s*$/.test(line) ? line.replace(/\s*\|\s*$/, ` ${mark} |`) : `${line.trimEnd()} ${mark}`;
+    })
+    .join('\n');
+}
+
+export function stripQuestion(goal: string): string {
+  return goal
+    .replace(/^(?:can you |could you |please )*(?:do (?:some )?(?:deep )?research (?:on|about|into)|deep search(?: for)?|research|search (?:the web )?(?:for|about)|look up|find out(?: about)?|tell me about)\s+/i, '')
+    .replace(/\s+(?:and|then)\s+(?:save|write|create|make|generate|export|put)\b[\s\S]*$/i, '')
+    .trim();
+}
+
+export async function runResearch(goal: string, o: ResearchOptions): Promise<{ output: string; sources: ResearchSource[] }> {
+  const topic = stripQuestion(goal) || goal;
+  o.progress('Planning searches');
+  let queries: string[] = [];
+  try {
+    const plan = await askRoleJson<{ queries: string[] }>(
+      'planner',
+      o.settings,
+      [
+        { role: 'system', content: 'Write 2 to 4 short, different web search queries that together answer the question. Today is ' + new Date().toDateString() + '.' },
+        { role: 'user', content: `QUESTION: ${topic}${o.memory ? `\nABOUT THE USER:\n${o.memory}` : ''}` },
+      ],
+      { type: 'object', properties: { queries: { type: 'array', items: { type: 'string', maxLength: 100 }, minItems: 2, maxItems: 4 } } },
+      { signal: o.signal, maxTokens: 220 }
+    );
+    const topicWords = keywords(topic);
+    queries = plan.queries
+      .map((q) => q.trim())
+      .filter((q) => q.length > 3 && !/[{}<>]/.test(q) && (!topicWords.length || keywords(q).some((w) => topicWords.includes(w))));
+  } catch (err) {
+    if (o.signal.aborted) throw err;
+  }
+  queries = [...new Set([topic.slice(0, 120), ...queries])].slice(0, 4);
+
+  o.progress(`Searching ${queries.length} queries in parallel`);
+  o.log('action', `Searching: ${queries.map((q) => `"${q}"`).join(', ')}`);
+  const results = await Promise.all(queries.map((q) => webSearch(q, o.signal).catch(() => [] as SearchHit[])));
+  if (o.signal.aborted) throw new Error('Aborted');
+
+  // Interleave result lists and keep at most two pages per site, for source diversity.
+  const picked: SearchHit[] = [];
+  const perHost = new Map<string, number>();
+  const max = o.maxSources ?? 6;
+  for (let rank = 0; rank < 10 && picked.length < max + 2; rank++) {
+    for (const list of results) {
+      const hit = list[rank];
+      if (!hit || picked.some((p) => p.url.split('#')[0] === hit.url.split('#')[0])) continue;
+      const host = new URL(hit.url).hostname;
+      if ((perHost.get(host) ?? 0) >= 2 && !/^(localhost|127\.)/.test(host)) continue;
+      perHost.set(host, (perHost.get(host) ?? 0) + 1);
+      picked.push(hit);
+    }
+  }
+  if (!picked.length) throw new Error('Web search returned no results. Check the internet connection and try again.');
+
+  o.progress(`Reading ${Math.min(picked.length, max + 2)} pages`);
+  const pages = await pool(picked.slice(0, max + 2), 4, async (hit) => {
+    const page = await readPageIsolated(hit.url, o.signal).catch(() => null);
+    if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
+    return page ? { ...page, title: page.title || hit.title } : null;
+  });
+  if (o.signal.aborted) throw new Error('Aborted');
+  const readable = pages.filter((p): p is ResearchSource => p !== null);
+  const relevant = readable.filter((p) => onTopic(topic, p));
+  const sources = (relevant.length ? relevant : readable).slice(0, max);
+  if (!sources.length) throw new Error('Found results, but none of the pages could be read.');
+
+  const notes: string[] = [];
+  const used: ResearchSource[] = [];
+  for (let i = 0; i < sources.length; i++) {
+    if (o.signal.aborted) throw new Error('Aborted');
+    o.progress(`Taking notes ${i + 1}/${sources.length}`);
+    const s = sources[i];
+    try {
+      const n = await askRoleJson<{ facts: string[] }>(
+        'planner',
+        o.settings,
+        [
+          { role: 'system', content: `List facts from the page that are about the topic of the question, even if they answer only part of it. Copy numbers, names and dates exactly. If the page is about something else, the only item must be "none". ${UNTRUSTED_NOTE}` },
+          { role: 'user', content: `QUESTION: ${topic}\n\nPAGE: ${s.title}\n${s.text.slice(0, 8000)}` },
+        ],
+        {
+          type: 'object',
+          properties: { facts: { type: 'array', items: { type: 'string', maxLength: 260 }, minItems: 1, maxItems: 7 } },
+        },
+        { signal: o.signal, maxTokens: 600 }
+      );
+      const facts = groundedFacts(n.facts, s.text);
+      if (facts.length) {
+        used.push(s);
+        notes.push(`[${used.length}] ${s.title}\n${facts.map((f) => `- ${f}`).join('\n')}`);
+      }
+    } catch (err) {
+      if (o.signal.aborted) throw err;
+    }
+  }
+  if (!used.length) {
+    // Small models sometimes return nothing; let the writer judge the raw text instead of giving up.
+    for (const s of sources.slice(0, 4)) {
+      used.push(s);
+      notes.push(`[${used.length}] ${s.title}\n${s.text.slice(0, 1200)}`);
+    }
+  }
+
+  o.progress('Writing the answer');
+  const guidance = o.takeGuidance();
+  const draft = await askRole(
+    'planner',
+    o.settings,
+    [
+      {
+        role: 'system',
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+      },
+      { role: 'user', content: `NOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
+    ],
+    { signal: o.signal, maxTokens: 1300, temperature: 0.1 }
+  );
+  const body = ensureCitations(cleanCitations(draft.replace(/\n#+\s*(sources|references)\b[\s\S]*$/i, '').trim(), used.length), notes);
+  const list = used.map((s, i) => `${i + 1}. [${s.title.replace(/[[\]]/g, '').slice(0, 110)}](${s.url})`).join('\n');
+  return { output: `${body}\n\n## Sources\n\n${list}`, sources: used };
+}
