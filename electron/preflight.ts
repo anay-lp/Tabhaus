@@ -194,7 +194,8 @@ export async function pdfText(data: Buffer): Promise<string> {
     data: new Uint8Array(data),
     isEvalSupported: false,
     verbosity: 0,
-    standardFontDataUrl: path.join(dir, 'standard_fonts') + path.sep,
+    // pdf.js wants a trailing forward slash, even for a Windows path.
+    standardFontDataUrl: `${path.join(dir, 'standard_fonts').replace(/\\/g, '/')}/`,
   });
   const doc = await task.promise;
   try {

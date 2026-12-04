@@ -46,7 +46,10 @@ test('sandbox: path traversal, siblings, absolute paths and symlinks are all ref
   fs.mkdirSync(path.join(base, 'ws-evil'));
   const sb = new ToolSandbox(ws);
   await sb.init();
-  fs.symlinkSync('/etc', path.join(ws, 'link'));
+  // A real folder outside the workspace; a junction on Windows needs no admin rights.
+  fs.mkdirSync(path.join(base, 'outside'));
+  fs.writeFileSync(path.join(base, 'outside', 'hosts'), 'x');
+  fs.symlinkSync(path.join(base, 'outside'), path.join(ws, 'link'), 'junction');
   for (const p of ['../x', '../ws-evil/x', '/etc/hosts', 'a/../../x', 'link/hosts', 'x\0y', '']) {
     await assert.rejects(sb.resolvePath(p), undefined, p);
   }
@@ -114,14 +117,16 @@ test('sandbox: timeouts and abort kill the whole process tree, output streams li
 
 test('sandbox: approved folders work, broad or private ones are refused', async () => {
   const sb = new ToolSandbox(tmp());
-  const dir = tmp();
+  // Windows keeps temp folders under AppData, which may never be shared, so use one in the home folder there.
+  const dir = win ? fs.mkdtempSync(path.join(os.homedir(), 'ab-unit-')) : tmp();
   await assert.rejects(sb.resolvePath(path.join(dir, 'a')));
   await sb.approveFolder(dir);
   assert.equal(await sb.resolvePath(path.join(dir, 'a')), path.join(dir, 'a'));
-  for (const bad of ['/', os.homedir(), path.join(os.homedir(), 'Library')]) await assert.rejects(sb.approveFolder(bad));
+  for (const bad of [path.parse(dir).root, os.homedir(), path.join(os.homedir(), 'Library'), path.join(os.homedir(), 'AppData')].filter((d) => fs.existsSync(d))) await assert.rejects(sb.approveFolder(bad), undefined, bad);
   if (scripts) assert.ok((await sb.executeShell(`echo hi > ${dir}/f.txt`)).success);
   await sb.revokeFolder(dir);
   await assert.rejects(sb.resolvePath(path.join(dir, 'a')));
+  if (win) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('sandbox: with no OS sandbox, agent-written code is refused, not run unsandboxed', { skip: scripts }, async () => {
@@ -211,7 +216,7 @@ test('documents: XLSX opens in an independent reader, text is never a formula', 
 import zipfile, xml.dom.minidom, sys
 z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None
 for n in z.namelist(): xml.dom.minidom.parseString(z.read(n))
-print(z.read("xl/worksheets/sheet1.xml").decode())`, f], { encoding: 'utf8' });
+print(z.read("xl/worksheets/sheet1.xml").decode())`, f], { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
   assert.match(out, /<v>42<\/v>/);
   assert.match(out, /<v>3\.5<\/v>/);
   assert.match(out, />007</, 'leading zeros stay text');
@@ -539,7 +544,7 @@ test('single sign-on pages are recognised by address', () => {
 
 test('edge bridge: a call that is never answered times out, dialogs reach the tab once', async () => {
   const net = require('node:net');
-  const sock = path.join(tmp(), 'b.sock');
+  const sock = platform.bridgeAddress(tmp());
   const bridge = new ChromeBridge();
   const server = bridge.listen(sock);
   await new Promise((r) => server.once('listening', r));
@@ -571,7 +576,7 @@ test('edge connector: relays both ways, and never starts the app unless asked', 
   const { spawn } = require('node:child_process');
   const host = path.resolve(__dirname, '../../chrome/host/host.cjs');
   const frame = (o) => { const b = Buffer.from(JSON.stringify(o)); const h = Buffer.alloc(4); h.writeUInt32LE(b.length); return Buffer.concat([h, b]); };
-  const sock = path.join(tmp(), 'h.sock');
+  const sock = platform.bridgeAddress(tmp());
   // No app: a background retry (launch false) just exits.
   const lone = spawn(process.execPath, [host], { env: { ...process.env, AGENT_BROWSER_SOCKET: sock } });
   lone.stdin.write(frame({ event: 'hello', launch: false }));
