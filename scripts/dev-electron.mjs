@@ -2,6 +2,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -12,8 +15,9 @@ let restartTimer = null;
 let isShuttingDown = false;
 
 function compileMain() {
-  const tscBin = path.join(rootDir, 'node_modules', '.bin', 'tsc');
-  const res = spawnSync(tscBin, ['-p', 'tsconfig.main.json'], {
+  // Run tsc through Node: node_modules/.bin/tsc is a .cmd file on Windows, which spawn cannot start directly.
+  const tscBin = path.join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
+  const res = spawnSync(process.execPath, [tscBin, '-p', 'tsconfig.main.json'], {
     cwd: rootDir,
     stdio: 'inherit',
   });
@@ -22,7 +26,8 @@ function compileMain() {
 
 function startElectron() {
   if (isShuttingDown) return;
-  const electronBin = path.join(rootDir, 'node_modules', '.bin', 'electron');
+  // The electron package exports the real binary's path (electron.exe on Windows).
+  const electronBin = require('electron');
   electronProc = spawn(electronBin, ['.'], {
     cwd: rootDir,
     stdio: 'inherit',

@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isHomeworkIntent } from './homework';
 import { isAssignmentWorkflowIntent, isJobWorkflowIntent, parseJobWorkflowPrompt, type AgentSettings } from './agentEngine';
 import type { IntakeField } from './agentContext';
@@ -10,6 +12,7 @@ import { looksSecret, memoryManager } from './memoryManager';
 import { askRoleJson } from './modelRouter';
 import { profileManager, type UserProfile } from './profileManager';
 import { siteStore } from './siteStore';
+import { officeText } from './zip';
 
 const execFileAsync = promisify(execFile);
 
@@ -163,16 +166,47 @@ export async function saveAnswers(fields: IntakeField[], values: Record<string, 
   return extra.join('\n');
 }
 
-/** Text of a resume using what macOS ships: PDFKit for PDFs, textutil for Word and RTF. */
+/** Text of a resume. macOS uses what it ships (PDFKit, textutil); elsewhere pdf.js and a zip reader. */
 export async function documentText(file: string): Promise<string> {
   const ext = path.extname(file).toLowerCase();
   const opts = { maxBuffer: 5_000_000, timeout: 20_000 };
-  if (ext === '.pdf') {
-    const js = `ObjC.import('PDFKit'); function run(a) { const d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(a[0])); return d.isNil() ? '' : ObjC.unwrap(d.string) || ''; }`;
-    return (await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js, file], opts)).stdout;
+  if (ext !== '.pdf' && !['.doc', '.docx', '.rtf', '.txt', '.md', '.odt'].includes(ext)) throw new Error('Use a PDF, Word, RTF or text file.');
+  if (process.platform === 'darwin') {
+    if (ext === '.pdf') {
+      const js = `ObjC.import('PDFKit'); function run(a) { const d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(a[0])); return d.isNil() ? '' : ObjC.unwrap(d.string) || ''; }`;
+      return (await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js, file], opts)).stdout;
+    }
+    return (await execFileAsync('/usr/bin/textutil', ['-convert', 'txt', '-stdout', file], opts)).stdout;
   }
-  if (!['.doc', '.docx', '.rtf', '.txt', '.md', '.odt'].includes(ext)) throw new Error('Use a PDF, Word, RTF or text file.');
-  return (await execFileAsync('/usr/bin/textutil', ['-convert', 'txt', '-stdout', file], opts)).stdout;
+  if (ext === '.txt' || ext === '.md') return fs.readFile(file, 'utf8');
+  if (ext === '.docx' || ext === '.odt') return officeText(await fs.readFile(file));
+  if (ext === '.pdf') return pdfText(await fs.readFile(file));
+  throw new Error('Save this file as a PDF or .docx first; older Word and RTF files can only be read on macOS.');
+}
+
+// pdf.js ships only as an ES module; this keeps tsc's CommonJS output from turning import() into require().
+const importEsm = new Function('u', 'return import(u)') as (u: string) => Promise<any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+export async function pdfText(data: Buffer): Promise<string> {
+  const dir = path.dirname(require.resolve('pdfjs-dist/package.json'));
+  const pdfjs = await importEsm(pathToFileURL(path.join(dir, 'legacy', 'build', 'pdf.mjs')).href);
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(data),
+    isEvalSupported: false,
+    verbosity: 0,
+    standardFontDataUrl: path.join(dir, 'standard_fonts') + path.sep,
+  });
+  const doc = await task.promise;
+  try {
+    const pages: string[] = [];
+    for (let i = 1; i <= Math.min(doc.numPages, 20); i++) {
+      const content = await (await doc.getPage(i)).getTextContent();
+      pages.push(content.items.map((t: { str?: string; hasEOL?: boolean }) => (t.str ?? '') + (t.hasEOL ? '\n' : ' ')).join(''));
+    }
+    return pages.join('\n');
+  } finally {
+    await task.destroy();
+  }
 }
 
 const RESUME_KEYS = ['firstName', 'lastName', 'email', 'phone', 'city', 'school', 'degree', 'major', 'graduationYear', 'gpa', 'linkedinUrl', 'githubUrl'] as const;

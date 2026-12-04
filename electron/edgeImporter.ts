@@ -277,7 +277,7 @@ export class EdgeImporter {
     try {
       const copied = await this.copySqliteToTemp(dbPath);
       tempDir = copied.tempDir;
-      const { stdout } = await execFileAsync('/usr/bin/sqlite3', ['-readonly', '-json', copied.tempDbPath, sql], {
+      const { stdout } = await execFileAsync(process.platform === 'darwin' ? '/usr/bin/sqlite3' : 'sqlite3', ['-readonly', '-json', copied.tempDbPath, sql], {
         maxBuffer: 10 * 1024 * 1024,
       });
       if (!stdout || !stdout.trim()) return [];

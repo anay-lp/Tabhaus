@@ -19,6 +19,7 @@
     "lucide-react": "^0.460.0",
     "node-llama-cpp": "^3.22.3",
     "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "playwright": "^1.49.0"
   },
   "devDependencies": {

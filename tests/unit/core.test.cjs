@@ -22,6 +22,22 @@ const game = load('gameWorkflow.js');
 const engine = load('agentEngine.js');
 const email = load('emailWorkflow.js');
 const mac = process.platform === 'darwin';
+const linux = process.platform === 'linux';
+const win = process.platform === 'win32';
+const zip = load('zip.js');
+const platform = load('platform.js');
+const { launchCommand } = load('mcpClient.js');
+const preflight = load('preflight.js');
+const bwrapOk = linux && (() => {
+  try {
+    execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-all', 'true'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+// Tests that run scripts need a sandbox: seatbelt on macOS, bubblewrap on Linux. Windows has none yet.
+const scripts = mac || bwrapOk;
 
 test('sandbox: path traversal, siblings, absolute paths and symlinks are all refused', async () => {
   const base = tmp();
@@ -37,13 +53,16 @@ test('sandbox: path traversal, siblings, absolute paths and symlinks are all ref
   assert.equal(await sb.resolvePath('a/b.txt'), path.join(ws, 'a/b.txt'));
 });
 
-test('sandbox: OS boundary blocks writes outside, reading the home folder, and the network', { skip: !mac }, async () => {
+test('sandbox: OS boundary blocks writes outside, reading the home folder, and the network', { skip: !scripts }, async () => {
   const ws = tmp();
   const sb = new ToolSandbox(ws);
   const server = http.createServer((_q, r) => r.end('hi'));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const outside = path.join(os.homedir(), `.ab-should-not-exist-${Date.now()}`);
+  // A file only the home folder holds; it must be unreadable from inside.
+  const secret = path.join(os.homedir(), `.ab-secret-${Date.now()}`);
+  fs.writeFileSync(secret, 'top secret');
   const r = await sb.executePython(`
 import os, urllib.request
 def t(name, f):
@@ -52,31 +71,37 @@ def t(name, f):
     except Exception as e:
         print(name, "blocked")
 t("write", lambda: open(${JSON.stringify(outside)}, "w").write("x"))
-t("home", lambda: os.listdir(${JSON.stringify(os.homedir())}))
-t("secrets", lambda: open(os.path.join(${JSON.stringify(os.homedir())}, ".zsh_history")).read())
+def home():
+    # macOS refuses the listing; Linux shows an empty stand-in. Either way the real contents stay hidden.
+    if os.path.basename(${JSON.stringify(secret)}) not in os.listdir(${JSON.stringify(os.homedir())}): raise Exception("hidden")
+t("home", home)
+t("secrets", lambda: open(${JSON.stringify(secret)}).read())
 t("net", lambda: urllib.request.urlopen("http://127.0.0.1:${port}", timeout=3).read())
 open("ok.txt", "w").write("fine")
 print("env", "ANTHROPIC" in str(os.environ), os.environ["HOME"] == os.getcwd())
 `);
   server.close();
+  fs.rmSync(secret, { force: true });
   assert.ok(r.success && r.sandboxed, r.stderr);
   assert.doesNotMatch(r.stdout, /ALLOWED/);
   assert.match(r.stdout, /env False True/);
   assert.equal(fs.readFileSync(path.join(ws, 'ok.txt'), 'utf8'), 'fine');
   assert.ok(!fs.existsSync(outside));
-  for (const cmd of ['open -a Calculator', 'osascript -e "beep"', 'security list-keychains']) {
-    assert.equal((await sb.executeShell(cmd)).success, false, cmd);
+  if (mac) {
+    for (const cmd of ['open -a Calculator', 'osascript -e "beep"', 'security list-keychains']) {
+      assert.equal((await sb.executeShell(cmd)).success, false, cmd);
+    }
   }
 });
 
-test('sandbox: secrets in the app environment never reach scripts', async () => {
+test('sandbox: secrets in the app environment never reach scripts', { skip: !scripts }, async () => {
   process.env.SUPER_SECRET_TOKEN = 'abc123';
   const r = await new ToolSandbox(tmp()).executeShell('env');
   delete process.env.SUPER_SECRET_TOKEN;
   assert.doesNotMatch(r.stdout, /abc123/);
 });
 
-test('sandbox: timeouts and abort kill the whole process tree, output streams live', async () => {
+test('sandbox: timeouts and abort kill the whole process tree, output streams live', { skip: !scripts }, async () => {
   const sb = new ToolSandbox(tmp());
   const t = await sb.executeShell('sleep 30 & sleep 30; echo never', { timeoutMs: 400 });
   assert.ok(t.timedOut && !t.success && t.durationMs < 4000);
@@ -94,9 +119,80 @@ test('sandbox: approved folders work, broad or private ones are refused', async 
   await sb.approveFolder(dir);
   assert.equal(await sb.resolvePath(path.join(dir, 'a')), path.join(dir, 'a'));
   for (const bad of ['/', os.homedir(), path.join(os.homedir(), 'Library')]) await assert.rejects(sb.approveFolder(bad));
-  if (mac) assert.ok((await sb.executeShell(`echo hi > ${dir}/f.txt`)).success);
+  if (scripts) assert.ok((await sb.executeShell(`echo hi > ${dir}/f.txt`)).success);
   await sb.revokeFolder(dir);
   await assert.rejects(sb.resolvePath(path.join(dir, 'a')));
+});
+
+test('sandbox: with no OS sandbox, agent-written code is refused, not run unsandboxed', { skip: scripts }, async () => {
+  const sb = new ToolSandbox(tmp());
+  assert.equal(await sb.scriptsAvailable(), false);
+  const r = await sb.executeShell('echo ran > ran.txt');
+  assert.ok(!r.success && !r.sandboxed && /turned off/.test(r.stderr));
+  assert.ok(!fs.existsSync(path.join(sb.getWorkspaceDir(), 'ran.txt')));
+});
+
+/** A zip built by hand, so the reader is checked against the format rather than against itself. */
+function makeZip(files) {
+  const zlib = require('node:zlib');
+  const local = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, data, method] of files) {
+    const body = method === 8 ? zlib.deflateRawSync(data) : data;
+    const n = Buffer.from(name);
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(method, 8); h.writeUInt32LE(body.length, 18); h.writeUInt32LE(data.length, 22); h.writeUInt16LE(n.length, 26);
+    local.push(h, n, body);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(method, 10); c.writeUInt32LE(body.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(offset, 42);
+    central.push(c, n);
+    offset += 30 + n.length + body.length;
+  }
+  const cd = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, cd, end]);
+}
+
+test('zip: stored and deflated entries, .crx prefix, and paths that escape are refused', async () => {
+  const z = makeZip([['a.txt', Buffer.from('stored text'), 0], ['dir/b.txt', Buffer.from('deflated '.repeat(50)), 8]]);
+  for (const buf of [z, Buffer.concat([Buffer.from('Cr24 fake crx header'), z])]) {
+    const dest = tmp();
+    await zip.extractZip(buf, dest);
+    assert.equal(fs.readFileSync(path.join(dest, 'a.txt'), 'utf8'), 'stored text');
+    assert.equal(fs.readFileSync(path.join(dest, 'dir', 'b.txt'), 'utf8'), 'deflated '.repeat(50));
+  }
+  const evil = Buffer.from(z.toString('latin1').replace(/dir\/b\.txt/g, '../xb.txt'), 'latin1');
+  await assert.rejects(zip.extractZip(evil, tmp()), /Unsafe path/);
+});
+
+test('documents: resumes are read without macOS tools (PDF, Word, text)', { skip: mac }, async () => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  const d = await PDFDocument.create();
+  const f = await d.embedFont(StandardFonts.Helvetica);
+  d.addPage().drawText('Jane Example  jane@example.com', { x: 50, y: 700, font: f });
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'r.pdf'), await d.save());
+  assert.match(await preflight.documentText(path.join(dir, 'r.pdf')), /Jane Example\s+jane@example\.com/);
+  fs.writeFileSync(path.join(dir, 'r.md'), '# Jane');
+  assert.equal(await preflight.documentText(path.join(dir, 'r.md')), '# Jane');
+  await assert.rejects(preflight.documentText(path.join(dir, 'r.rtf')), /PDF or \.docx/);
+  const docx = '<w:document><w:body><w:p><w:r><w:t>Jane &amp; Co</w:t></w:r></w:p><w:p><w:r><w:t>Line two</w:t></w:r></w:p></w:body></w:document>';
+  fs.writeFileSync(path.join(dir, 'r.docx'), makeZip([['word/document.xml', Buffer.from(docx), 8]]));
+  assert.equal(await preflight.documentText(path.join(dir, 'r.docx')), 'Jane & Co\nLine two');
+});
+
+test('platform: connector channel, MCP launch on Windows, and folders per OS', () => {
+  const a = platform.bridgeAddress(path.join(os.tmpdir(), 'one'));
+  if (win) assert.match(a, /^\\\\\.\\pipe\\ingle-/);
+  else assert.equal(a, path.join(os.tmpdir(), 'one', 'chrome.sock'));
+  if (win) assert.notEqual(a, platform.bridgeAddress(path.join(os.tmpdir(), 'two')));
+  assert.deepEqual(launchCommand('npx', ['-y', 'pkg'], 'darwin'), ['npx', ['-y', 'pkg'], false]);
+  assert.deepEqual(launchCommand('npx', ['-y', 'C:\\My Files'], 'win32'), ['cmd.exe', ['/d', '/s', '/c', '"npx -y "C:\\My Files""'], true]);
+  assert.deepEqual(launchCommand('C:\\tools\\srv.exe', ['a'], 'win32'), ['C:\\tools\\srv.exe', ['a'], false]);
+  assert.equal(platform.registryKey('edge', 'com.x'), 'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.x');
+  if (linux) assert.match(platform.browserDataDir('edge'), /microsoft-edge$/);
 });
 
 test('sandbox: risky code is recognised, ordinary code is not', () => {

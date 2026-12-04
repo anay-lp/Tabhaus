@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
+import { ollamaBinary } from './platform';
 
-const BINARIES = ['/opt/homebrew/bin/ollama', '/usr/local/bin/ollama', '/Applications/Ollama.app/Contents/Resources/ollama'];
 let child: ChildProcess | null = null;
 let starting: Promise<boolean> | null = null;
 
@@ -13,10 +12,11 @@ export function ensureOllama(baseUrl: string): Promise<boolean> {
   if (!/^https?:\/\/(localhost|127\.0\.0\.1):11434\b/.test(baseUrl)) return Promise.resolve(true);
   starting ??= (async () => {
     if (await alive()) return true;
-    const bin = BINARIES.find((b) => fs.existsSync(b));
+    const bin = ollamaBinary();
     if (!bin) return false;
     child = spawn(bin, ['serve'], {
       stdio: 'ignore',
+      windowsHide: true,
       env: {
         ...process.env,
         OLLAMA_HOST: '127.0.0.1:11434',

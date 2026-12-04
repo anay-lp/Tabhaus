@@ -8,7 +8,7 @@ Ask it to do things on the web ("find the cheapest flight to Denver next Friday"
 
 > *Ingle* is an old word for the fire on the home hearth. The logo is a roof over an ember: your agent, kept at home.
 
-**Status:** early, works on macOS. Linux and Windows are untested (see [Limitations](#limitations)).
+**Status:** early. Runs on macOS, Windows and Linux; macOS is the most tested (see [Limitations](#limitations)).
 
 ## How it works
 
@@ -23,7 +23,9 @@ Edge / Chrome side panel  ──native messaging──▶  Ingle service (Electr
 
 ## Requirements
 
-- macOS 13+ (Apple silicon recommended), Node.js 20+ and git
+- macOS 13+ (Apple silicon recommended), Windows 10/11, or a recent 64-bit Linux desktop
+- Node.js 22+ and git
+- On Linux, [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt install bubblewrap`, `sudo dnf install bubblewrap`) so the agent can run scripts in a sandbox
 - 24 GB of memory or more is comfortable for the default model; on 16 GB or less, pick a smaller one (step 1)
 - Microsoft Edge or Google Chrome 116+
 - A local model server. The default is [Ollama](https://ollama.com) with Gemma 4 26B (about 14 GB of memory). Smaller models work, with weaker planning.
@@ -36,11 +38,11 @@ Pick one.
 
 **Ollama (default)**
 
-```bash
-brew install ollama
-```
+- macOS: `brew install ollama`, or the app from [ollama.com/download](https://ollama.com/download)
+- Windows: the installer from [ollama.com/download](https://ollama.com/download)
+- Linux: `curl -fsSL https://ollama.com/install.sh | sh`
 
-(Or download the app from [ollama.com/download](https://ollama.com/download).) Then pull the model (a download of many gigabytes):
+Then pull the model (a download of many gigabytes):
 
 ```bash
 ollama pull gemma4:26b-a4b-it-qat
@@ -72,7 +74,7 @@ The first `npm start` downloads Electron (about 100 MB), so it takes a minute. `
 
 ### 3. Choose your model
 
-Either open the app (`npm start`) and go to **Settings > AI & Models**, or set environment variables before the first run:
+Either open the app (`npm start`) and go to **Settings > AI & Models**, or set environment variables before the first run (`export INGLE_MODEL=qwen3:8b` on macOS and Linux, `$env:INGLE_MODEL = "qwen3:8b"` in Windows PowerShell):
 
 | Variable | Default | Example |
 |---|---|---|
@@ -87,19 +89,17 @@ Settings saved in the app win over these variables. With auto-detect on (the def
 ### 4. Connect the browser extension
 
 1. Open `edge://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the `chrome/extension` folder.
-2. Register the local connector once, then quit the app window that opens:
-
-   For Edge:
+2. Register the local connector once, then quit the app window that opens. Use the line for your browser:
 
    ```bash
    npm start -- --connect-edge
    ```
 
-   For Chrome:
-
    ```bash
-   AGENT_BROWSER_BRIDGE="$HOME/Library/Application Support/Google/Chrome" npm start
+   npm start -- --connect-chrome
    ```
+
+   On macOS and Linux this writes a small file into the browser's settings folder. On Windows it adds a registry entry for your user (`HKCU\Software\Microsoft\Edge\NativeMessagingHosts` or `HKCU\Software\Google\Chrome\NativeMessagingHosts`); no administrator rights are needed. Chromium on Linux uses `--connect-chromium`.
 
 3. Click the Ingle icon in the toolbar to open the side panel. From now on the panel starts the service by itself.
 
@@ -116,8 +116,8 @@ The connector points at this folder. If you move or re-clone it, run step 2 agai
 - **Approvals.** Sending, submitting, buying, deleting, and calls to MCP tools pause for your OK. "Turbo" skips approvals for ordinary steps, but graded coursework and some site updates still ask. Scheduled runs never use Turbo.
 - **Homework.** On graded sites (WebAssign, Gradescope, quiz attempts) the agent explains and checks; it never types into answer boxes or submits.
 - **Untrusted pages.** Page text is treated as data. Instructions aimed at the agent inside a page are blanked before the model sees them.
-- **Script sandbox.** Code the agent writes runs in its own workspace under the macOS sandbox, with no network and no access to your files unless you approve a folder.
-- **Your data stays local.** Settings, history, memory and saved passwords live in `~/Library/Application Support/agent-browser/`. Saved passwords are stored as plain JSON there (see Limitations).
+- **Script sandbox.** Code the agent writes runs in its own workspace, with no network and no access to your files unless you approve a folder. macOS uses its built-in sandbox and Linux uses bubblewrap. **On Windows, scripts are turned off** until there is a sandbox there, and on Linux without bubblewrap they are off too: the agent says so instead of running code unprotected.
+- **Your data stays local.** Settings, history, memory and saved passwords live in the app's data folder: `~/Library/Application Support/agent-browser/` on macOS, `%APPDATA%\agent-browser\` on Windows, `~/.config/agent-browser/` on Linux. Saved passwords are stored as plain JSON there (see Limitations).
 
 ## Development
 
@@ -152,7 +152,7 @@ Code identifiers still use the project's old name (`agent-browser`, `window.agen
 
 ## Limitations
 
-- **macOS only, in practice.** The script sandbox uses macOS `sandbox-exec`; elsewhere scripts run unsandboxed. The connector registration only knows macOS browser folders, and Windows needs a registry entry that is not written.
+- **Windows and Linux are newer.** The automated tests run on all three, but day-to-day use has mostly been on macOS. On Windows the agent cannot run scripts (no sandbox yet). Importing saved passwords from Edge or Chrome, and reading old `.doc` and `.rtf` resumes, work only on macOS; use PDF or `.docx` elsewhere. "Sign in with Chrome" needs Google Chrome itself installed.
 - **Passwords are not encrypted at rest.** Imported or saved passwords are plain JSON in the app's data folder. Don't import a password manager you care about until this is fixed.
 - **Small models plan poorly.** Under ~8B parameters, multi-step tasks often stall.
 - Some features (LinkedIn Easy Apply, course-site crawling) are tuned to specific sites and break when those sites change.

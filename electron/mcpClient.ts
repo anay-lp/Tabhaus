@@ -20,6 +20,26 @@ export interface McpTool {
   inputSchema: Record<string, any>;
 }
 
+/** A small environment for MCP servers: enough to find their tools, without the rest of this app's variables. */
+function mcpEnv(): NodeJS.ProcessEnv {
+  if (process.platform === 'win32') {
+    const keep = ['PATH', 'PATHEXT', 'SystemRoot', 'SystemDrive', 'ComSpec', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'TEMP', 'TMP', 'HOMEDRIVE', 'HOMEPATH'];
+    return Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
+  }
+  return {
+    PATH: ['/opt/homebrew/bin', '/usr/local/bin', process.env.PATH || '/usr/bin:/bin'].join(path.delimiter),
+    HOME: process.env.HOME,
+    LANG: 'en_US.UTF-8',
+  };
+}
+
+/** npx and most MCP launchers are .cmd files on Windows, which only start through cmd.exe. */
+export function launchCommand(command: string, args: string[], platform = process.platform): [string, string[], boolean] {
+  if (platform !== 'win32' || /\.exe$/i.test(command)) return [command, args, false];
+  const quote = (a: string) => (a === '' || /[\s"&|<>^()%!]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
+  return ['cmd.exe', ['/d', '/s', '/c', `"${[command, ...args].map(quote).join(' ')}"`], true];
+}
+
 /** One stdio MCP server connection: newline-delimited JSON-RPC 2.0. */
 class McpConnection {
   private child: ChildProcessWithoutNullStreams;
@@ -30,13 +50,12 @@ class McpConnection {
   public closed = false;
 
   constructor(config: McpServerConfig) {
-    this.child = spawn(config.command, config.args, {
+    const [cmd, argv, verbatim] = launchCommand(config.command, config.args);
+    this.child = spawn(cmd, argv, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || '/usr/bin:/bin'}`,
-        HOME: process.env.HOME,
-        LANG: 'en_US.UTF-8',
-      },
+      env: mcpEnv(),
+      windowsVerbatimArguments: verbatim,
+      windowsHide: true,
     });
     this.child.stdout.setEncoding('utf-8');
     this.child.stdout.on('data', (chunk: string) => this.onData(chunk));

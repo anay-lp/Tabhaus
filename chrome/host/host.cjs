@@ -60,7 +60,7 @@ function launch() {
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.AGENT_BROWSER_SOCKET;
   // Headless: the extension needs the agent, not the app's own browser window.
-  spawn(process.execPath, [ROOT, '--headless'], { cwd: ROOT, env, detached: true, stdio: 'ignore' }).unref();
+  spawn(process.execPath, [ROOT, '--headless'], { cwd: ROOT, env, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   return true;
 }
 

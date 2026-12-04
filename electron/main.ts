@@ -18,7 +18,8 @@ import { siteStore } from './siteStore';
 import { ensureOllama, stopOllama } from './ollama';
 import { Autofill, loginForms } from './autofill';
 import { siteBehindGoogle, signInWithChrome } from './chromeSignIn';
-import { ChromeAgent, installHost } from './chromeAgent';
+import { ChromeAgent, hostInstalled, installHost } from './chromeAgent';
+import { extractZip } from './zip';
 import { mcpManager, type McpServerConfig } from './mcpClient';
 import { PasswordManager, type SavedCredential } from './passwordManager';
 import { profileManager, type UserProfile } from './profileManager';
@@ -913,8 +914,14 @@ async function startEdgeBridge() {
   bridgeStarted = true;
   new ChromeAgent(loadSettings, visitedUrls).listen();
   // Only browsers the user has connected before; the first time is a deliberate step.
-  const edge = process.env.AGENT_BROWSER_BRIDGE || path.join(app.getPath('appData'), 'Microsoft Edge');
-  if (process.env.AGENT_BROWSER_BRIDGE || process.argv.includes('--connect-edge') || (await fs.access(path.join(edge, 'NativeMessagingHosts', 'com.agentbrowser.host.json')).then(() => true, () => false))) installHost(edge);
+  try {
+    if (process.env.AGENT_BROWSER_BRIDGE) installHost({ dir: process.env.AGENT_BROWSER_BRIDGE });
+    else for (const browser of ['edge', 'chrome', 'chromium'] as const) {
+      if (process.argv.includes(`--connect-${browser}`) || hostInstalled(browser)) installHost(browser);
+    }
+  } catch (err) {
+    console.error('[Edge bridge] Could not register the browser connector:', err);
+  }
 }
 const headless = process.argv.includes('--headless');
 
@@ -1353,18 +1360,13 @@ app.whenReady().then(async () => {
     if (res.canceled || !res.filePaths[0]) return null;
     const pkgPath = res.filePaths[0];
     const buf = await fs.readFile(pkgPath);
-    const zipOffset = buf.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
-    if (zipOffset < 0) {
+    if (buf.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04])) < 0) {
       throw new Error('Selected file is not a valid .crx or .zip extension archive.');
     }
-    const zipBuf = buf.subarray(zipOffset);
     const pkgId = `${path.basename(pkgPath, path.extname(pkgPath))}-${Date.now()}`;
     const extBaseDir = path.join(app.getPath('userData'), 'chrome-extensions', pkgId);
     await fs.mkdir(extBaseDir, { recursive: true });
-    const tempZip = path.join(extBaseDir, 'package.zip');
-    await fs.writeFile(tempZip, zipBuf);
-    await execFileAsync('/usr/bin/unzip', ['-oq', tempZip, '-d', extBaseDir]);
-    await fs.rm(tempZip, { force: true });
+    await extractZip(buf, extBaseDir);
 
     const meta = await readExtensionManifest(extBaseDir);
     const electronExtId = await loadChromeExtensionIntoSession(extBaseDir);
@@ -1961,7 +1963,8 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  // A copy the extension started keeps serving it after its window, opened later, is closed.
+  if (process.platform !== 'darwin' && !headless) {
     app.quit();
   }
 });

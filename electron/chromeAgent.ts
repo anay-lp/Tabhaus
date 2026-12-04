@@ -8,6 +8,7 @@ import { ComputerOrchestrator } from './orchestrator';
 import { dismissTask, unfinishedTask } from './taskStore';
 import { readResume } from './preflight';
 import { toolSandbox } from './toolSandbox';
+import { bridgeAddress, browserDataDir, isWindows, readRegistryDefault, registryKey, writeRegistryDefault, type HostBrowser } from './platform';
 
 /** Games need a visible tab; "this page" means the one the user is looking at. */
 export const usesCurrentPage = (prompt: string): boolean => /\b(this|current|the open) (page|tab|site|form|article|video|email|thread|post|product|document|quiz|assignment|application|job)\b|\b(on|from|in) here\b|\bthis\s*[.!?]?$|\bplay\b/i.test(prompt);
@@ -59,12 +60,12 @@ export class ChromeAgent {
   }
 
   public listen(): void {
-    const socket = path.join(app.getPath('userData'), 'chrome.sock');
+    const socket = bridgeAddress(app.getPath('userData'));
     const server = this.bridge.listen(socket);
     server.on('error', (err) => console.error('[Chrome bridge]', err));
     app.on('will-quit', () => {
       server.close();
-      fs.rmSync(socket, { force: true });
+      if (!isWindows) fs.rmSync(socket, { force: true });
     });
   }
 
@@ -175,22 +176,69 @@ export class ChromeAgent {
 const HOST = 'com.agentbrowser.host';
 export const EXTENSION_ID = 'nfjkkadfgcjepfhlipolnhbohjjlmanc';
 
-/** Registers the local connector for this extension only. Returns the manifest path. */
-export function installHost(browserDir: string): string {
-  const root = path.join(app.getPath('userData'), 'native-host');
-  fs.mkdirSync(root, { recursive: true });
+const hostScript = () => path.join(__dirname, '../chrome/host/host.cjs');
+
+/** The launcher the browser runs: a shell script on macOS and Linux, a .cmd file on Windows. */
+function writeLauncher(root: string): string {
+  const socket = bridgeAddress(app.getPath('userData'));
+  // Test copies never start the real app.
+  const noLaunch = Boolean(process.env.AGENT_BROWSER_TEST);
+  if (isWindows) {
+    const script = path.join(root, 'host.cmd');
+    // cmd expands %; double it so a path like C:\50%\ survives.
+    const v = (s: string) => s.replace(/%/g, '%%');
+    fs.writeFileSync(
+      script,
+      [
+        '@echo off',
+        `set "AGENT_BROWSER_SOCKET=${v(socket)}"`,
+        noLaunch ? 'set "AGENT_BROWSER_NO_LAUNCH=1"' : '',
+        'set "ELECTRON_RUN_AS_NODE=1"',
+        `"${v(process.execPath)}" "${v(hostScript())}" %*`,
+        '',
+      ]
+        .filter((l, i, a) => l || i === a.length - 1)
+        .join('\r\n')
+    );
+    return script;
+  }
   const script = path.join(root, 'host.sh');
   const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-  const socket = path.join(app.getPath('userData'), 'chrome.sock');
   fs.writeFileSync(
     script,
-    // Test copies never start the real app.
-    `#!/bin/sh\nAGENT_BROWSER_SOCKET=${q(socket)}${process.env.AGENT_BROWSER_TEST ? ' AGENT_BROWSER_NO_LAUNCH=1' : ''} ELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(path.join(__dirname, '../chrome/host/host.cjs'))}\n`,
+    `#!/bin/sh\nAGENT_BROWSER_SOCKET=${q(socket)}${noLaunch ? ' AGENT_BROWSER_NO_LAUNCH=1' : ''} ELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(hostScript())}\n`,
     { mode: 0o700 }
   );
-  const dir = path.join(browserDir, 'NativeMessagingHosts');
+  return script;
+}
+
+const manifestFor = (script: string) =>
+  JSON.stringify({ name: HOST, description: 'Ingle', path: script, type: 'stdio', allowed_origins: [`chrome-extension://${EXTENSION_ID}/`] }, null, 2);
+
+/**
+ * Registers the local connector for this extension only. Returns the manifest path.
+ * `target` is a browser, or a browser data folder (tests and unusual installs). macOS and Linux browsers
+ * read NativeMessagingHosts in their data folder; Windows browsers read a registry key that names the manifest.
+ */
+export function installHost(target: HostBrowser | { dir: string }): string {
+  const root = path.join(app.getPath('userData'), 'native-host');
+  fs.mkdirSync(root, { recursive: true });
+  const script = writeLauncher(root);
+  if (isWindows && typeof target === 'string') {
+    const file = path.join(root, `${HOST}.json`);
+    fs.writeFileSync(file, manifestFor(script));
+    writeRegistryDefault(registryKey(target, HOST), file);
+    return file;
+  }
+  const dir = path.join(typeof target === 'string' ? browserDataDir(target) : target.dir, 'NativeMessagingHosts');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${HOST}.json`);
-  fs.writeFileSync(file, JSON.stringify({ name: HOST, description: 'Ingle', path: script, type: 'stdio', allowed_origins: [`chrome-extension://${EXTENSION_ID}/`] }, null, 2));
+  fs.writeFileSync(file, manifestFor(script));
   return file;
+}
+
+/** True when this browser was connected before, so the connector is refreshed on every start. */
+export function hostInstalled(browser: HostBrowser): boolean {
+  if (isWindows) return readRegistryDefault(registryKey(browser, HOST)) !== null;
+  return fs.existsSync(path.join(browserDataDir(browser), 'NativeMessagingHosts', `${HOST}.json`));
 }

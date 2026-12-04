@@ -107,7 +107,7 @@ chrome.runtime.onConnect.addListener((p) => {
     setTimeout(() => {
       if (!held.includes(h)) return;
       held = held.filter((x) => x !== h);
-      p.postMessage({ event: 'reply', id: m.rpc, error: 'Ingle's local service did not start. Run "npm start" in ~/Downloads/Projects/Browser, then try again.' });
+      p.postMessage({ event: 'reply', id: m.rpc, error: 'Ingle's local service did not start. Run "npm start" in your Ingle folder, then try again.' });
     }, 60_000);
   });
   p.onDisconnect.addListener(() => panels.delete(p));

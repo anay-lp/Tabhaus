@@ -9,7 +9,8 @@ import { launch, startModel, startSite, until, sleep, ROOT } from './harness.mjs
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 let site, model, a, ctx, panel, page, dir;
-const ID = fs.readFileSync(path.join(ROOT, 'chrome/extension.id'), 'utf8');
+// The id follows from the manifest's key; the service allows only this one.
+const ID = /EXTENSION_ID = '([a-p]{32})'/.exec(fs.readFileSync(path.join(ROOT, 'electron/chromeAgent.ts'), 'utf8'))[1];
 before(async () => {
   site = await startSite();
   model = await startModel();

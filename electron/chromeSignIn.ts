@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, dialog, session, type BrowserWindow, type CookiesSetDetails } from 'electron';
 import { chromium } from 'playwright';
+import { chromeBinary } from './platform';
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = () => chromeBinary() ?? '';
 const profileDir = () => path.join(app.getPath('userData'), 'chrome-signin');
 let busy = false;
 
@@ -34,7 +35,7 @@ export async function signInWithChrome(win: BrowserWindow, siteUrl: string): Pro
     await dialog.showMessageBox(win, { type: 'info', message: 'Google does not allow signing in to a Google account inside this app.', detail: 'Open this page in Chrome instead. Sites that offer “Sign in with Google” can be signed in to through Chrome and then used here.' });
     return false;
   }
-  if (!fs.existsSync(CHROME)) {
+  if (!chromeBinary()) {
     await dialog.showMessageBox(win, { type: 'info', message: 'Google does not allow signing in inside this app.', detail: 'Install Google Chrome, then sign in again: you sign in there once, and the session is brought back here.' });
     return false;
   }
@@ -75,15 +76,15 @@ export function openChrome(dir: string, url: string, extra: string[] = []): Chil
     // "Continue where you left off": without it Chrome forgets session cookies when it closes.
     fs.writeFileSync(prefs, JSON.stringify({ session: { restore_on_startup: 1 } }));
   }
-  return spawn(CHROME, [`--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check', ...extra, url], { stdio: 'ignore' });
+  return spawn(CHROME(), [`--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check', ...extra, url], { stdio: 'ignore' });
 }
 
 export async function readCookies(dir: string) {
   const ctx = await chromium.launchPersistentContext(dir, {
-    executablePath: CHROME,
+    executablePath: CHROME(),
     headless: true,
     args: ['--restore-last-session'],
-    // Chrome must use the same Keychain entry it saved the cookies with.
+    // Chrome must read cookies with the same key store it saved them with (Keychain, DPAPI or the Linux keyring).
     ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
   });
   try {
