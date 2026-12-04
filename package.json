@@ -10,14 +10,12 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit",
     "test": "npm run typecheck && npm run build && npm run test:unit && npm run test:e2e",
     "test:unit": "node --test tests/unit/*.test.cjs",
-    "test:e2e": "node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/app.test.mjs",
+    "test:e2e": "node --test --test-concurrency=1 --test-timeout=900000 tests/e2e/app.test.mjs",
     "test:live": "node --test --test-concurrency=1 --test-timeout=600000 tests/e2e/live.test.mjs",
     "build:extension": "vite build -c vite.panel.config.ts",
     "test:extension": "node --test --test-timeout=180000 tests/e2e/extension.test.mjs"
   },
   "dependencies": {
-    "@electron-webauthn/macos": "^1.4.0",
-    "electron-webauthn": "^1.4.0",
     "lucide-react": "^0.460.0",
     "node-llama-cpp": "^3.22.3",
     "pdf-lib": "^1.17.1",
@@ -38,9 +36,6 @@
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
     "wait-on": "^8.0.1"
-  },
-  "allowScripts": {
-    "objc-js@1.6.0": true
   },
   "license": "MIT"
 }

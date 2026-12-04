@@ -287,7 +287,9 @@ export class ToolSandbox {
   public executeShell(command: string, opts: RunOptions = {}): Promise<ExecutionResult> {
     return process.platform === 'win32'
       ? this.run('cmd.exe', ['/c', command], {}, opts)
-      : this.run('/bin/zsh', ['-f', '-c', command], {}, opts);
+      : fsSync.existsSync('/bin/zsh')
+        ? this.run('/bin/zsh', ['-f', '-c', command], {}, opts)
+        : this.run('/bin/sh', ['-c', command], {}, opts);
   }
 
   private async withScript(

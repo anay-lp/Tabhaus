@@ -788,7 +788,7 @@ test('autofill: survives a page that rebuilds its form, and opens the account li
   await until(() => a.tab('/hydrate', `[...document.documentElement.children].some((e) => e.tagName === 'DIV' && e.style.zIndex === '2147483647')`), 'account list', 4000);
 });
 
-test('google refusal: the Chrome route is offered in a tab and in a popup, once each', async () => {
+test('google refusal: the Chrome route is offered in a tab and in a popup, once each', { skip: !fs.existsSync('/Applications/Google Chrome.app') && 'needs Google Chrome installed' }, async () => {
   await a.app.evaluate(({ dialog, protocol, session }) => {
     globalThis.__dialogs = [];
     globalThis.__realBox = dialog.showMessageBox;

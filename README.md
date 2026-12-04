@@ -23,7 +23,8 @@ Edge / Chrome side panel  ──native messaging──▶  Ingle service (Electr
 
 ## Requirements
 
-- macOS 13+ (Apple silicon recommended), Node.js 20+
+- macOS 13+ (Apple silicon recommended), Node.js 20+ and git
+- 24 GB of memory or more is comfortable for the default model; on 16 GB or less, pick a smaller one (step 1)
 - Microsoft Edge or Google Chrome 116+
 - A local model server. The default is [Ollama](https://ollama.com) with Gemma 4 26B (about 14 GB of memory). Smaller models work, with weaker planning.
 
@@ -38,6 +39,8 @@ Pick one.
 ```bash
 brew install ollama
 ```
+
+(Or download the app from [ollama.com/download](https://ollama.com/download).) Then pull the model (a download of many gigabytes):
 
 ```bash
 ollama pull gemma4:26b-a4b-it-qat
@@ -64,6 +67,8 @@ git clone https://github.com/anay-lp/ingle.git
 ```bash
 cd ingle && npm install && npm run build
 ```
+
+The first `npm start` downloads Electron (about 100 MB), so it takes a minute. `npm start` rebuilds every time; that is expected.
 
 ### 3. Choose your model
 
@@ -97,6 +102,14 @@ Settings saved in the app win over these variables. With auto-detect on (the def
    ```
 
 3. Click the Ingle icon in the toolbar to open the side panel. From now on the panel starts the service by itself.
+
+The connector points at this folder. If you move or re-clone it, run step 2 again.
+
+**Troubleshooting**
+
+- *The panel says the service is offline:* run the registration step again, then fully quit and reopen the browser.
+- *Planning fails or the model returns HTTP 501:* use a `-qat` or other GGUF-based Ollama tag (see the tip in step 3).
+- *Tasks stall after a step or two:* the model is probably too small; try a larger one.
 
 ## Safety model
 
