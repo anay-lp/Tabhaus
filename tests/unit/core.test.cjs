@@ -7,7 +7,8 @@ const http = require('node:http');
 const { execFileSync } = require('node:child_process');
 const D = path.resolve(__dirname, '../../dist-electron');
 const load = (m) => require(path.join(D, m));
-const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ab-unit-')));
+// .native expands Windows short names (RUNNER~1) the way the app's own path checks do.
+const tmp = () => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ab-unit-')));
 
 const { ToolSandbox, describeRisk } = load('toolSandbox.js');
 const docs = load('documents.js');
@@ -212,11 +213,11 @@ test('documents: XLSX opens in an independent reader, text is never a formula', 
   const dir = tmp();
   const f = path.join(dir, 't.xlsx');
   fs.writeFileSync(f, docs.rowsToXlsx([['Name', 'N'], ['a & <b>', 42], ['=1+1', '007'], ['ünï 🎉', '3.5']], 'My/Sheet'));
-  const out = execFileSync('python3', ['-I', '-c', `
+  const out = execFileSync('python3', ['-I', '-X', 'utf8', '-c', `
 import zipfile, xml.dom.minidom, sys
 z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None
 for n in z.namelist(): xml.dom.minidom.parseString(z.read(n))
-print(z.read("xl/worksheets/sheet1.xml").decode())`, f], { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+print(z.read("xl/worksheets/sheet1.xml").decode())`, f], { encoding: 'utf8' });
   assert.match(out, /<v>42<\/v>/);
   assert.match(out, /<v>3\.5<\/v>/);
   assert.match(out, />007</, 'leading zeros stay text');
