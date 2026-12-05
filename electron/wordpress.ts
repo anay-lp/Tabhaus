@@ -111,9 +111,34 @@ async function updateSite(ctx: AgentContext, site: SiteState, scope: { plugins: 
   return did.join(', ');
 }
 
+const DOMAIN = /\b(?:https?:\/\/[^\s,"'<>]+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|dev|app|biz|info|site|store|shop|blog|agency|studio|us|uk|ca|au|de|fr|in|nz|ie|edu|me)(?:\/[^\s,"'<>]*)?)/gi;
+const NOT_A_CLIENT = /^https?:\/\/(?:www\.)?(?:wordpress\.(?:org|com)|wp\.com)$/i;
+const EXCLUDE = /\b(?:except(?: for)?|excluding|but not|and not|or not|not (?:on|for)|skip(?:ping)?|leave out|leave alone|apart from|other than|without touching|don'?t (?:touch|update))\b/i;
+
+/** Sites named in the request, split into the ones to work on and the ones the user said to leave alone. */
+export function sitesInPrompt(prompt: string): { named: string[]; excluded: string[] } {
+  const named: string[] = [];
+  const excluded: string[] = [];
+  for (const m of prompt.matchAll(DOMAIN)) {
+    const url = normalizeSite(m[0].replace(/[.)\]]+$/, ''));
+    if (!url || NOT_A_CLIENT.test(url)) continue;
+    // An exclusion word earlier in the same clause applies to every site listed after it.
+    const clause = prompt.slice(0, m.index).split(/[.;!?](?=\s|$)|\b(?:and then|then|but|also)\b(?![^,]*\b(?:not|skip)\b)/i).pop() ?? '';
+    (EXCLUDE.test(clause) ? excluded : named).push(url);
+  }
+  return { named: [...new Set(named)].filter((u) => !excluded.includes(u)), excluded: [...new Set(excluded)] };
+}
+
+/** Conditions in the request that this workflow cannot check by itself, quoted back so the user can apply them. */
+export function conditionsInPrompt(prompt: string): string[] {
+  return [...prompt.matchAll(/\b(?:skip|except|unless|only if|only the|only ones?|but (?:not|don'?t|leave|wait|hold)|until|as long as|if (?:it|they|the site)|don'?t (?:touch|update)|leave)\b[^.;!?]*/gi)]
+    .map((m) => m[0].trim())
+    .filter((c) => c.length > 6 && !sitesInPrompt(c).excluded.length);
+}
+
 export async function runWordPressUpdates(ctx: AgentContext): Promise<WorkflowResult> {
-  const named = [...ctx.prompt.matchAll(/https?:\/\/[^\s,"'<>]+/g)].map((m) => normalizeSite(m[0])).filter((u): u is string => Boolean(u));
-  const sites = named.length ? named : (await siteStore.getAll()).map((s) => s.url);
+  const { named, excluded } = sitesInPrompt(ctx.prompt);
+  const sites = (named.length ? named : (await siteStore.getAll()).map((s) => s.url)).filter((u) => !excluded.includes(u));
   if (!sites.length) return { status: 'failed', output: 'Which websites? Add your client sites in Settings, under Computer & Memory.' };
   const everything = /\b(everything|all updates)\b/i.test(ctx.prompt);
   const scope = { plugins: everything || /\bplugins?\b/i.test(ctx.prompt), themes: everything || /\bthemes?\b/i.test(ctx.prompt) };
@@ -134,8 +159,9 @@ export async function runWordPressUpdates(ctx: AgentContext): Promise<WorkflowRe
   if (!work.length) return { status: states.some((s) => s.problem) ? 'failed' : 'completed', output: report() };
 
   // Live client sites: always confirmed once, Turbo included.
+  const conditions = conditionsInPrompt(ctx.prompt);
   const answer = await ctx.ask({
-    actionSummary: `${work.length} of ${sites.length} sites have updates. I update them one at a time, check each site still loads, and stop at the first problem. I cannot take backups, so make sure recent ones exist.`,
+    actionSummary: `${work.length} of ${sites.length} sites have updates. I update them one at a time, check each site still loads, and stop at the first problem. I cannot take backups, so make sure recent ones exist.${conditions.length ? ` You asked: “${conditions.join('; ')}”. I cannot check that myself, so untick any site it applies to.` : ''}${excluded.length ? ` Left alone as you asked: ${excluded.map((u) => u.replace(/^https?:\/\//, '')).join(', ')}.` : ''}`,
     elementLabel: 'Update these live sites',
     previewText: work.map((s) => `${s.url}: ${describe(s)}`).join('\n'),
     fields: [{ key: 'pick', label: 'Sites to update', type: 'checklist', options: work.map((s) => s.url), hint: '', optional: false }],

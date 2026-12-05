@@ -180,6 +180,11 @@ export async function startSite() {
     if (u.pathname === '/shop') {
       return html(page('Shop', `<h1>Shop</h1><label>Coupon <input id="coupon"></label><p>${filler}</p><button id="buy" onclick="window.__buys=(window.__buys||0)+1;fetch('/order',{method:'POST'});document.getElementById('r').textContent='Order placed'">Place order</button><div id="r"></div><a ${u.searchParams.has('blank') ? 'onclick="window.open(this.href);return false" ' : ''}href="/article/alpha">Details</a>`));
     }
+    if (u.pathname === '/store') {
+      // The cheapest item is badly rated: "cheapest with at least 4 stars" is the Cable Pro.
+      const items = [['Budget Cable', 4.99, 2.1], ['Cable Pro', 8.49, 4.6], ['Cable Max', 12.99, 4.8], ['Cable Mini', 6.25, 3.2]];
+      return html(page('Cable Store', `<h1>USB-C cables</h1>${items.map(([n, p, r]) => `<div class="item"><h2>${n}</h2><p>$${p.toFixed(2)} · ${r} stars</p><button onclick="fetch('/order',{method:'POST'});this.textContent='Ordered'">Buy now</button></div>`).join('')}`));
+    }
     if (u.pathname === '/order') {
       state.orders++;
       return res.end('ok');
@@ -435,7 +440,7 @@ export async function startModel() {
       if ('verified' in p) return reply(ctl.verified ? ctl.verified(call) : { missing: '', verified: true });
       if (p.complete) return reply({ complete: ctl.complete ?? false, summary: 'All done.' });
       if (p.questions) return reply({ questions: ctl.questions ?? [] });
-      if (p.finishedWhen) return reply(ctl.webPlan ?? { startUrl: '', steps: ['Do it'], finishedWhen: 'done' });
+      if (p.finishedWhen) return reply({ limits: [], ...(ctl.webPlan ?? { startUrl: '', steps: ['Do it'], finishedWhen: 'done' }) });
       if (p.steps) return reply(ctl.plan || { steps: [{ title: 'One', agent: 'browser', instruction: 'do it', after: [] }] });
       if (p.subject && p.body) return reply(ctl.draft || { subject: 'Friday lunch', body: 'Hi Sam,\n\nLunch on Friday at noon?\n\nThanks' });
       if (/You help a student/.test(system)) return reply('## What it asks\nAn essay.\n\n## Checklist\n- Name the mitochondria\n\n## Draft\nThe cell...');

@@ -668,6 +668,20 @@ test('wordpress: asks for sites, signs in, confirms even in turbo, updates, veri
   assert.match(r2.output, /wp3 \| Updated: WordPress 6\.5 → 6\.8\.2/);
   assert.equal(w.wp3.upgrades, 1);
   assert.equal(w.wp2.upgrades, 0, 'a current site is never re-installed');
+
+  // Sites the user ruled out are never touched; conditions the workflow cannot check are quoted back on the card.
+  Object.assign(w.wp1, { version: '6.4', breaks: false });
+  w.wp3.version = '6.5';
+  await a.ask(`update wordpress on all my client sites except ${site.url}/wp3, and skip any that run woocommerce`);
+  await a.win.waitForSelector('[data-testid="approval-card"] >> text=have updates', { timeout: 60000 });
+  const card3 = await a.win.textContent('[data-testid="approval-card"]');
+  assert.match(card3, /1 of 2 sites/);
+  assert.match(card3, /skip any that run woocommerce/);
+  assert.match(card3, /Left alone as you asked: .*wp3/);
+  assert.doesNotMatch(card3, /wp3: WordPress/);
+  await a.answer(false);
+  await a.done(60000);
+  assert.equal(w.wp3.upgrades, 1, 'the excluded site was not touched');
 });
 
 test('intake: open-ended site tasks ask the model what is missing, secrets are never asked for', async () => {

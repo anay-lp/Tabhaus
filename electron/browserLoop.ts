@@ -86,7 +86,7 @@ Reply with one JSON action: {"memory","thought","action","target","value","step_
 - navigate: value = https URL
 - scroll_down / scroll_up / wait / read: read saves this page's text to your notes
 - done: value = a complete answer or a summary of what you actually did
-Rules: do only what the task asks. Never submit, order, send or buy unless the task says so. Act step by step; do not repeat an action that did not work; only choose done when the task is finished or impossible, and never claim something you did not do. If the task is to improve or choose something, first read the options (use read to keep facts), compare them, then make the changes. "Next" or "previous" item (class, course, lesson, chapter, product): open the list that contains the page the user was on, find the entry marked <<YOU STARTED HERE>>, and open the entry directly after it (or before it) in list order, scrolling if needed. It does not mean a date or timetable unless the task says so. As soon as you are on that page, choose done; never go back to check. Actions that need approval are paused for the user automatically, so go ahead and take them when the task asks.
+Rules: do only what the task asks. Never submit, order, send or buy unless the task says so. Act step by step; do not repeat an action that did not work; only choose done when the task is finished or impossible, and never claim something you did not do. If the task is to improve or choose something, first read the options (use read to keep facts), compare them, then make the changes. "Next" or "previous" item (class, course, lesson, chapter, product): open the list that contains the page the user was on, find the entry marked <<YOU STARTED HERE>>, and open the entry directly after it (or before it) in list order, scrolling if needed. It does not mean a date or timetable unless the task says so. As soon as you are on that page, choose done; never go back to check. Actions that need approval are paused for the user automatically, so go ahead and take them when the task asks. Never invent personal details (names, addresses, birth dates, ID or account numbers, answers only the user knows): use WHAT YOU KNOW ABOUT THE USER, and if a required one is missing, choose done and say exactly what you need. If the task can be read two ways, follow the most likely reading and say which one in done.
 ${UNTRUSTED_NOTE}`;
 
 const hostOf = (url: string): string => {
@@ -154,13 +154,13 @@ async function checkDone(ctx: AgentContext, history: string[], snapshot: PageSna
 }
 
 /** The finish line, checked against the page rather than taken on trust. */
-async function verifyDone(ctx: AgentContext, claim: string, finishedWhen: string, history: string[], notes: string[], snapshot: PageSnapshot): Promise<{ verified: boolean; missing: string }> {
+async function verifyDone(ctx: AgentContext, claim: string, finishedWhen: string, history: string[], notes: string[], snapshot: PageSnapshot, limits: string[] = []): Promise<{ verified: boolean; missing: string }> {
   return askRoleJson<{ verified: boolean; missing: string }>(
     'planner',
     ctx.settings,
     [
-      { role: 'system', content: `An agent says a task is finished. Compare its claim with what it did and with the page. verified is false only when something the task asked for is clearly missing or contradicted; then say in "missing" the one thing to do next. An honest report that the task is impossible counts as verified. ${UNTRUSTED_NOTE}` },
-      { role: 'user', content: `TASK: ${ctx.prompt}\nFINISHED WHEN: ${finishedWhen}\nCLAIM: ${claim}\nACTIONS:\n${history.slice(-14).join('\n')}\nNOTES:\n${notes.slice(-3).join('\n').slice(-3000)}\nPAGE NOW (untrusted): ${snapshot.title}\n${snapshot.textContent.slice(0, 2500)}` },
+      { role: 'system', content: `An agent says a task is finished. Compare its claim with what it did and with the page. verified is false only when something the task asked for is clearly missing or contradicted; then say in "missing" the one thing to do next. An honest report that the task is impossible counts as verified. A claim that breaks one of the user\'s limits is not verified: say which. ${UNTRUSTED_NOTE}` },
+      { role: 'user', content: `TASK: ${ctx.prompt}\nFINISHED WHEN: ${finishedWhen}${limits.length ? `\nLIMITS: ${limits.join('; ')}` : ''}\nCLAIM: ${claim}\nACTIONS:\n${history.slice(-14).join('\n')}\nNOTES:\n${notes.slice(-3).join('\n').slice(-3000)}\nPAGE NOW (untrusted): ${snapshot.title}\n${snapshot.textContent.slice(0, 2500)}` },
     ],
     { type: 'object', properties: { missing: { type: 'string', maxLength: 200 }, verified: { type: 'boolean' } } },
     { signal: ctx.signal, maxTokens: 200 }
@@ -171,24 +171,61 @@ interface Plan {
   startUrl: string;
   steps: string[];
   finishedWhen: string;
+  /** What the user ruled out or capped, in their words: carried into every step and checked at the end. */
+  limits?: string[];
 }
 
+/** Rules in the user's own words ("leave my billing address alone", "under $25", "don't book"), in case the model leaves them out. */
+export function limitsInTask(task: string): string[] {
+  const out = new Set<string>();
+  const RULE = /\b(?:don'?t|do not|never|without|no more than|not more than|at most|at least|under|below|less than|max(?:imum)?|only|except|skip|unless|leave [^,.;]{1,40}? alone|keep [^,.;]{1,40}? (?:as is|the same|unchanged)|ask me (?:first|before)|before (?:checkout|paying|submitting|you))\b[^,.;!?]*/gi;
+  for (const m of task.matchAll(RULE)) {
+    const t = m[0].trim().replace(/\s+(?:and|but)$/i, '');
+    if (t.split(/\s+/).length >= 2 && t.length <= 120) out.add(t);
+  }
+  return [...out].slice(0, 6);
+}
+
+/** The model's limits, plus any of the user's own that it missed. */
+export function mergeLimits(model: string[] | undefined, task: string): string[] {
+  const have = (model ?? []).map((l) => l.trim()).filter(Boolean);
+  const words = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9$]+/g) ?? []);
+  for (const own of limitsInTask(task)) {
+    const w = words(own);
+    const all = words(have.join(' '));
+    const covered = [...w].filter((x) => all.has(x)).length >= Math.ceil(w.size * 0.6);
+    if (!covered) have.push(own);
+  }
+  return have.slice(0, 8);
+}
+
+export const PLAN_PROMPT = [
+  'Plan how to do the task in a web browser, in 2 to 8 short concrete steps.',
+  'startUrl: the exact https address to begin at if the task names a site or clearly needs one (go straight to the relevant section when you know its address), or "" to stay on the current page or when unsure.',
+  'Include gathering the facts needed to decide well before changing anything. When the task asks for the best, cheapest or earliest option, look at several before choosing.',
+  'finishedWhen: what must be true for the task to be done. If the task only asks to find, check or tell, it is done when the answer is reported, not when anything is bought, booked or sent.',
+  'limits: every rule the user set, in their words: budgets, dates, times, counts, places, people, things to skip or leave alone ("leave my billing address alone", "don\'t change X"), "don\'t book", "only", "ask me first". [] when there are none.',
+  'When the task is ambiguous, plan the most likely reading and say it in the first step.',
+  '"Next" or "previous" class, course or item means the neighbouring entry in the site\'s list of them, relative to the current page, not the next one by time, unless the task says so.',
+].join('\n');
+
 /** Thinks the task through before touching anything. Made from the user's words only, before any page is read. */
-async function makePlan(ctx: AgentContext, stuck = ''): Promise<Plan> {
+export async function makePlan(ctx: AgentContext, stuck = ''): Promise<Plan> {
   try {
     await updateAgentHUD(ctx.wc, 'Planning', '');
-    return await askRoleJson<Plan>(
+    const plan = await askRoleJson<Plan>(
       'planner',
       ctx.settings,
       [
-        { role: 'system', content: 'Plan how to do the task in a web browser, in 2 to 8 short concrete steps. startUrl: the exact https address to begin at if the task names a site or clearly needs one (go straight to the relevant section when you know its address), or "" to stay on the current page or when unsure. Include gathering the facts needed to decide well before changing anything. finishedWhen: what must be true for the task to be done. "Next" or "previous" class, course or item means the neighbouring entry in the site\'s list of them, relative to the current page, not the next one by time, unless the task says so.' },
+        { role: 'system', content: PLAN_PROMPT },
         { role: 'user', content: `TASK: ${ctx.prompt}\nCURRENT PAGE: ${ctx.wc.getTitle()} (${ctx.wc.getURL()})\nToday is ${new Date().toDateString()}.${ctx.memory ? `\nABOUT THE USER:\n${ctx.memory}` : ''}${stuck}` },
       ],
-      { type: 'object', properties: { startUrl: { type: 'string', maxLength: 150 }, steps: { type: 'array', items: { type: 'string', maxLength: 140 }, minItems: 1, maxItems: 8 }, finishedWhen: { type: 'string', maxLength: 200 } } },
+      { type: 'object', properties: { limits: { type: 'array', items: { type: 'string', maxLength: 120 }, maxItems: 6 }, startUrl: { type: 'string', maxLength: 150 }, steps: { type: 'array', items: { type: 'string', maxLength: 140 }, minItems: 1, maxItems: 8 }, finishedWhen: { type: 'string', maxLength: 200 } } },
       { signal: ctx.signal, maxTokens: 500 }
     );
+    return { ...plan, limits: mergeLimits(plan.limits, ctx.prompt) };
   } catch {
-    return { startUrl: '', steps: [], finishedWhen: '' };
+    return { startUrl: '', steps: [], finishedWhen: '', limits: limitsInTask(ctx.prompt) };
   }
 }
 
@@ -370,6 +407,7 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
   let plan = await makePlan(ctx, known);
   if (signal.aborted) return { status: 'stopped', output: 'Stopped.' };
   if (plan.steps.length > 1) ctx.log('info', `Plan: ${plan.steps.join(' → ')}`);
+  if (plan.limits?.length) ctx.log('info', `Keeping to: ${plan.limits.join('; ')}`);
   // Code, not the model, decides which step it is on and when a step has taken too long.
   let at = 0;
   let spent = 0;
@@ -541,6 +579,7 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
       `USER TASK: ${ctx.prompt}`,
       ctx.fresh ? '' : `THE USER WAS ON: ${startTitle} (${now}) when they asked.`,
       plan.steps.length ? `PLAN:\n${plan.steps.map((s, i) => `${i < at ? '[done]' : i === at ? '[CURRENT STEP]' : '[later]'} ${i + 1}. ${s}`).join('\n')}\nFINISHED WHEN: ${plan.finishedWhen}` : '',
+      plan.limits?.length ? `USER'S LIMITS (never break these; if one cannot be met, stop with done and say so):\n${plan.limits.map((l) => `- ${l}`).join('\n')}` : '',
       known,
       guidance.length ? `USER GUIDANCE (newest last): ${guidance.slice(-4).join(' | ')}` : '',
       ctx.memory ? `WHAT YOU KNOW ABOUT THE USER:\n${ctx.memory}` : '',
@@ -606,7 +645,7 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
       ctx.log('info', 'That step is taking too long. Planning again from here');
       const next = await makePlan(ctx, `\nSTUCK ON: ${plan.steps[at] ?? ''}\nDONE SO FAR:\n${history.slice(-10).join('\n')}\nPlan only what is left, a different way.`);
       if (signal.aborted) return { status: 'stopped', output: 'Stopped.' };
-      if (next.steps.length) plan = { ...next, startUrl: plan.startUrl, finishedWhen: plan.finishedWhen || next.finishedWhen };
+      if (next.steps.length) plan = { ...next, startUrl: plan.startUrl, finishedWhen: plan.finishedWhen || next.finishedWhen, limits: plan.limits?.length ? plan.limits : next.limits };
       at = 0;
       spent = 0;
       showStep();
@@ -652,7 +691,7 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         if (actions > 1 && rejected < 2) {
           await updateAgentHUD(wc, 'Checking the result', 'Check');
           // A check that could not run is not a pass.
-          const v = (await verifyDone(ctx, d.value, plan.finishedWhen, history, notes, snapshot).catch(() => null)) ?? { verified: false, missing: 'the result could not be checked; look at the page and confirm it is really done' };
+          const v = (await verifyDone(ctx, d.value, plan.finishedWhen, history, notes, snapshot, plan.limits).catch(() => null)) ?? { verified: false, missing: 'the result could not be checked; look at the page and confirm it is really done' };
           if (signal.aborted) return { status: 'stopped', output: 'Stopped.' };
           if (!v.verified && v.missing.trim()) {
             rejected++;

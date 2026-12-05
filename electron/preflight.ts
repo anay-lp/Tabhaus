@@ -12,18 +12,26 @@ import { looksSecret, memoryManager } from './memoryManager';
 import { askRoleJson } from './modelRouter';
 import { profileManager, type UserProfile } from './profileManager';
 import { siteStore } from './siteStore';
+import { sitesInPrompt } from './wordpress';
 import { officeText } from './zip';
 
 const execFileAsync = promisify(execFile);
 
 export const isWordPressIntent = (p: string) =>
-  /\b(wordpress|wp)\b/i.test(p) && /\b(update|upgrade|patch|version)\b/i.test(p);
+  /\b(update|upgrade|patch|version)\b/i.test(p) &&
+  (/\b(wordpress|wp)\b/i.test(p) || (/\b(plugins?|themes?)\b/i.test(p) && /\b(client|my) (?:web)?sites?\b|\b[a-z0-9-]+\.(?:com|net|org|io|co)\b/i.test(p)));
+
+const SCHOOLWORK = /\b(assignments?|homework|hw|coursework|quiz(?:zes)?|deadlines?|essays?|labs?|problem sets?|readings?)\b/i;
+const NOT_SCHOOL = /\b(bills?|rent|payments?|invoices?|tax(?:es)?|loans?|cards?|subscriptions?|library books?|due diligence|due date of my baby)\b/i;
 
 export const isDueWorkIntent = (p: string) =>
-  /\b(assignments?|homework|hw|coursework|quizzes|deadlines?)\b/i.test(p) &&
-  (/\b(due|deadlines?|assignments)\b/i.test(p) || !isHomeworkIntent(p)) &&
-  (/\bweb ?assign|gradescope|moodle|canvas\b/i.test(p) || /\b(due|upcoming|this week|next week|tomorrow|tonight|today|left|outstanding)\b/i.test(p) || /\bwhat\b.*\b(have|got)\b/i.test(p)) &&
-  !/\b(on this page|this assignment|the assignment)\b/i.test(p);
+  !/\b(on this page|this assignment|the assignment)\b/i.test(p) &&
+  !NOT_SCHOOL.test(p) &&
+  ((/\b(assignments?|homework|hw|coursework|quizzes|deadlines?)\b/i.test(p) &&
+    (/\b(due|deadlines?|assignments)\b/i.test(p) || !isHomeworkIntent(p)) &&
+    (/\bweb ?assign|gradescope|moodle|canvas\b/i.test(p) || /\b(due|overdue|upcoming|this week|next week|tomorrow|tonight|today|left|outstanding|missing|late)\b/i.test(p) || /\bwhat\b.*\b(have|got)\b/i.test(p))) ||
+    // "what's due", "what do I have due before friday", "anything overdue on moodle"
+    /\b(?:what(?:'s| is| do i have| have i got| else is)?|anything|everything|stuff|things?|work)\b[^.?!]{0,25}\b(?:due|overdue|past due)\b/i.test(p) && (SCHOOLWORK.test(p) || /\b(canvas|moodle|gradescope|blackboard|brightspace|d2l|schoology|classroom|web ?assign|class(?:es)?|courses?|school)\b/i.test(p) || /^\W*(?:what(?:'s| is)?|anything)\s+(?:due|overdue)\b/i.test(p.trim())));
 
 const PORTAL_RE = /moodle|canvas|instructure|blackboard|brightspace|d2l|schoology|classroom\.google/i;
 
@@ -85,7 +93,7 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
   const knows = (key: string) => memories.some((m) => m.key.toLowerCase() === key);
 
   if (isWordPressIntent(goal)) {
-    const named = /\bhttps?:\/\//i.test(goal);
+    const named = sitesInPrompt(goal).named.length > 0;
     return (await siteStore.getAll()).length || named
       ? []
       : [{ key: 'sites', label: 'Your client websites', hint: 'One address per line, e.g. acme.com', type: 'long', optional: false }];
