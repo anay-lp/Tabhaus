@@ -65,6 +65,15 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - name: Add copies with names that never change, so the README can link to releases/latest/download/<name>
+        working-directory: out
+        run: |
+          cp Tabhaus-Setup-*.exe Tabhaus-Setup.exe
+          cp Tabhaus-*-mac-arm64.dmg Tabhaus-mac-arm64.dmg
+          cp Tabhaus-*-mac-x64.dmg Tabhaus-mac-x64.dmg
+          cp Tabhaus-*-linux-x86_64.AppImage Tabhaus-linux-x86_64.AppImage
+          cp Tabhaus-*-linux-amd64.deb Tabhaus-linux-amd64.deb
+          ls -l
       - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}
