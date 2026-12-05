@@ -30,6 +30,10 @@ Issues labelled [`good first issue`](https://github.com/anay-lp/tabhaus/labels/g
 - Never commit real credentials, saved passwords, or personal data, including in test fixtures.
 - Anything that lets the agent act without approval (sending, buying, deleting, submitting) needs a clear reason and a test.
 
+## Releasing
+
+Push a version tag from `main` (`git tag v0.1.3 && git push origin v0.1.3`). The Installers workflow builds the Windows, Mac and Linux installers, names them after the tag (for example `Tabhaus-Setup-0.1.3.exe`), and puts them on a draft release that you publish by hand. It takes about 10 minutes. The README's download link points to the latest release that is not marked pre-release, so leave "Set as a pre-release" unticked for a release people should download.
+
 ## Security
 
 Please report vulnerabilities (for example prompt injection that bypasses approvals, or sandbox escapes) privately through GitHub's **Security > Report a vulnerability** on this repository rather than in a public issue.
