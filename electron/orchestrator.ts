@@ -136,7 +136,7 @@ export function comparisonItems(goal: string): string[] {
 export function splitCompound(goal: string): string[] {
   const VERBS = '(?:research|search|find|look up|email|send|write|create|make|generate|save|open|go to|play|run|build|compare|summari[sz]e|draft|compose|apply|fill|put|turn|export|organi[sz]e|tabulate|chart|plot|book|reserve|buy|order|schedule|cancel|reply|post|share|translate|text|tell me|give me|list)';
   return goal
-    .split(new RegExp(`(?:,?\\s+(?:and\\s+then|then|and\\s+also|and)|[.;])\\s+(?=${VERBS}\\b)`, 'i'))
+    .split(new RegExp(`(?:,?\\s+(?:and\\s+then|then|and\\s+also|and)|[.;,])\\s+(?=${VERBS}\\b)`, 'i'))
     .map((s) => s.trim())
     .filter((s) => s.length > 3);
 }
@@ -166,7 +166,7 @@ export function needsContext(goal: string): boolean {
   if (g.split(/\s+/).length > 14) return false;
   return (
     /\b(?:the thing|what|that thing|the stuff|the idea) (?:we|i|you) (?:talked|spoke|discussed|chatted|said|mentioned|agreed)\b/i.test(g) ||
-    /^(?:please\s+|can you\s+|could you\s+|now\s+|ok(?:ay)?,?\s+|and\s+)*(?:make|fix|improve|redo|change|shorten|expand|rewrite|tweak|polish|clean up|finish|send|share|buy|order|book|delete|remove|cancel|use|do|try|undo)\s+(?:it|that|them|those|these|the (?:same|thing|one|cheapest one|first one|second one|last one|other one|best one|formatting|wording|tone|layout|rest)|the (?:\w+ )?one)(?:\s+(?:again|better|shorter|longer|nicer|more \w+|less \w+|for me|instead|too|now|in \w+|but [\w\s',]{1,40}))*$/i.test(g) ||
+    /^(?:please\s+|can you\s+|could you\s+|now\s+|ok(?:ay)?,?\s+|and\s+)*(?:make|fix|improve|redo|change|shorten|expand|rewrite|tweak|polish|clean up|finish|send|share|buy|order|book|delete|remove|cancel|use|do|try|undo)\s+(?:it|that|them|those|these|the (?:same|thing|one|cheapest one|first one|second one|last one|other one|best one|formatting|wording|tone|layout|rest)|the (?:\w+ )?one)(?:\s+(?:on|from|at|in) (?:the )?[\w.-]+)?(?:\s+(?:again|better|shorter|longer|nicer|more \w+|less \w+|for me|instead|too|now|in \w+|but [\w\s',]{1,40}))*$/i.test(g) ||
     /^(?:the )?(?:first|second|third|last|cheapest|best|other) one(?: please)?$/i.test(g) ||
     /^(?:same (?:thing|as before|again)|like before|do (?:it|that) again|again)$/i.test(g)
   );
@@ -183,6 +183,21 @@ export function clarifyingQuestion(goal: string): string {
   return `I am not sure what “${g}” refers to, and I would rather ask than guess. Tell me ${what}, and I will start right away.`;
 }
 
+/** "The cheapest one", "the second one": picked straight from the numbered list in the last reply, when there is one. */
+export function pickFromList(goal: string, reply: string): string | null {
+  const items = [...reply.matchAll(/(?:^|\n|\s)(\d{1,2})[.)]\s+([^\n]+?)(?=\s+\d{1,2}[.)]\s|\n|$)/g)].map((m) => ({ n: Number(m[1]), text: m[2].trim().replace(/[,;]\s*$/, '') }));
+  if (items.length < 2) return null;
+  const price = (t: string) => Number(t.match(/[$£€]\s?(\d[\d,]*(?:\.\d+)?)/)?.[1]?.replace(/,/g, '') ?? NaN);
+  const g = goal.toLowerCase();
+  const ord = ['first', 'second', 'third', 'fourth', 'fifth'].findIndex((w) => new RegExp(`\\b${w}\\b`).test(g));
+  if (ord >= 0) return items.find((i) => i.n === ord + 1)?.text ?? null;
+  if (/\blast\b/.test(g)) return items[items.length - 1].text;
+  const priced = items.filter((i) => !Number.isNaN(price(i.text)));
+  if (priced.length >= 2 && /\b(cheapest|least expensive|lowest price|lowest-priced)\b/.test(g)) return priced.reduce((a, b) => (price(b.text) < price(a.text) ? b : a)).text;
+  if (priced.length >= 2 && /\b(most expensive|priciest|highest price)\b/.test(g)) return priced.reduce((a, b) => (price(b.text) > price(a.text) ? b : a)).text;
+  return null;
+}
+
 /** Turns a request that points back ("make it better") into a standalone one, or returns the question to ask instead. */
 export async function resolveReference(
   goal: string,
@@ -195,18 +210,23 @@ export async function resolveReference(
   const onPage = Boolean(startUrl && /^https?:/i.test(startUrl)) && !/\b(?:talked|spoke|discussed|said|mentioned|agreed)\b/i.test(goal);
   const recent = history.slice(-6);
   if (!recent.length) return onPage ? { goal, question: '' } : { goal: '', question: clarifyingQuestion(goal) };
+  const lastReply = [...recent].reverse().find((m) => m.role === 'assistant')?.content ?? '';
+  const lastAsk = [...recent].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const picked = pickFromList(goal, lastReply);
+  if (picked) return { goal: `${goal.replace(/\b(?:the )?(?:first|second|third|fourth|fifth|last|cheapest|least expensive|most expensive|priciest)(?: one)?\b/i, `“${picked}”`)} (from the earlier request: ${lastAsk.slice(0, 200)})`, question: '' };
   const r = await askRoleJson<{ clear: boolean; request: string; question: string }>(
     'planner',
     settings,
     [
-      { role: 'system', content: 'The user\'s latest message points back at something earlier. Using only the conversation, rewrite it as one standalone request that names the thing, site, item and every limit. If the conversation does not make it clear, set clear to false and write one short question to ask the user instead. Never guess.' },
+      { role: 'system', content: 'The user\'s latest message points back at something earlier. Using only the conversation, rewrite it as one standalone request that names the thing, site, item and every limit. When the conversation has a list, a draft, a page or a result that the message can refer to, it is clear: "it" is the latest draft or result, "the cheapest" or "the second one" is that item in the list. Missing details such as how short or which colour are not a reason to ask: keep the wording and let the work choose a sensible default. Set clear to false and write one short question only when nothing in the conversation could be meant. Never invent names, addresses or items.' },
       { role: 'user', content: `CONVERSATION:\n${recent.map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 700)}`).join('\n')}${onPage ? `\nOPEN PAGE: ${startUrl}` : ''}\n\nLATEST MESSAGE: ${goal}` },
     ],
     { type: 'object', properties: { request: { type: 'string', maxLength: 400 }, question: { type: 'string', maxLength: 200 }, clear: { type: 'boolean' } } },
     { signal, maxTokens: 300, timeoutMs: 60_000 }
   ).catch(() => null);
   if (r?.clear && r.request.trim().length > 8) return { goal: r.request.trim(), question: '' };
-  return onPage ? { goal, question: '' } : { goal: '', question: r?.question?.trim() || clarifyingQuestion(goal) };
+  const q = r?.question?.trim() ?? '';
+  return onPage ? { goal, question: '' } : { goal: '', question: /\?$/.test(q) && q.length > 12 ? q : clarifyingQuestion(goal) };
 }
 
 /** True when the wording alone settles which agent fits. Everything else goes to the planner model. */

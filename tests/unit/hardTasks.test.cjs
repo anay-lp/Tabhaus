@@ -24,6 +24,8 @@ test('hard requests: every part of a multi-step request gets a step', () => {
     'create a google doc with notes from this youtube video': 'browser>code>verify',
     // A file made from the user's own account needs that account read first
     'help me study for my bio exam on friday using my canvas notes': 'browser>code>verify',
+    // Research, a file, then an email, with commas between the parts
+    'research the top 3 standing desks under $400, put them in a spreadsheet, and email it to sam@example.com': 'research>code>email>verify',
     // Site work, then a report by email
     'update plugins on acme.com and bobsbakery.com, then email me a summary': 'browser>email',
   };
@@ -115,4 +117,27 @@ test('hard requests: the planner prompt carries the rules that small models miss
   for (const rule of [/word for word/, /"find" or "tell me" means report/, /inbox.*never email/i, /add a code step/, /do not drop the last part/]) assert.match(orch.PLANNER_PROMPT, rule);
   const b = load('browserLoop.js');
   for (const rule of [/limits:/, /not when anything is bought, booked or sent/, /most likely reading/]) assert.match(b.PLAN_PROMPT, rule);
+});
+
+test('hard requests: "the cheapest one" and "the second one" are picked from the last list without a model', async () => {
+  const list = 'Found three: 1. Anker Nano 20W, $15.99 2. Belkin 25W, $19.99 3. UGREEN 30W, $22.49';
+  assert.equal(orch.pickFromList('buy the cheapest one', list), 'Anker Nano 20W, $15.99');
+  assert.equal(orch.pickFromList('order the second one on amazon', '1. Anker 7-in-1, $34.99\n2. UGREEN 5-in-1, $25.99\n3. Satechi 4-port, $39.99'), 'UGREEN 5-in-1, $25.99');
+  assert.equal(orch.pickFromList('the last one', list), 'UGREEN 30W, $22.49');
+  assert.equal(orch.pickFromList('make it shorter', list), null);
+  assert.equal(orch.pickFromList('buy the cheapest one', 'No list here.'), null);
+  assert.ok(orch.needsContext('order the second one on amazon'));
+  const none = { baseUrl: 'http://127.0.0.1:1/v1', apiKey: '', model: 'none' };
+  const r = await orch.resolveReference('buy the cheapest one', [{ role: 'user', content: 'find usb-c chargers under $25 on amazon' }, { role: 'assistant', content: list }], none, undefined);
+  assert.match(r.goal, /Anker Nano/);
+  assert.match(r.goal, /amazon/);
+});
+
+test("hard requests: the user's own limits are kept even when the model leaves them out", () => {
+  const b = load('browserLoop.js');
+  assert.deepEqual(b.limitsInTask('update my shipping address to 12 Elm St, Cambridge MA 02139 but leave my billing address alone'), ['leave my billing address alone']);
+  assert.deepEqual(b.limitsInTask("find cheap flights from boston to denver for thanksgiving and tell me the best one, don't book"), ["don't book"]);
+  assert.deepEqual(b.limitsInTask('book a table for 4 at 7pm'), []);
+  assert.deepEqual(b.mergeLimits([], 'update my shipping address but leave my billing address alone'), ['leave my billing address alone']);
+  assert.deepEqual(b.mergeLimits(['under $25', 'at least 4 stars'], 'buy a usb-c charger under $25 with at least 4 stars on amazon, ask me before checkout'), ['under $25', 'at least 4 stars', 'ask me before checkout']);
 });

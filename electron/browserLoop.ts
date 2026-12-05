@@ -175,12 +175,36 @@ interface Plan {
   limits?: string[];
 }
 
+/** Rules in the user's own words ("leave my billing address alone", "under $25", "don't book"), in case the model leaves them out. */
+export function limitsInTask(task: string): string[] {
+  const out = new Set<string>();
+  const RULE = /\b(?:don'?t|do not|never|without|no more than|not more than|at most|at least|under|below|less than|max(?:imum)?|only|except|skip|unless|leave [^,.;]{1,40}? alone|keep [^,.;]{1,40}? (?:as is|the same|unchanged)|ask me (?:first|before)|before (?:checkout|paying|submitting|you))\b[^,.;!?]*/gi;
+  for (const m of task.matchAll(RULE)) {
+    const t = m[0].trim().replace(/\s+(?:and|but)$/i, '');
+    if (t.split(/\s+/).length >= 2 && t.length <= 120) out.add(t);
+  }
+  return [...out].slice(0, 6);
+}
+
+/** The model's limits, plus any of the user's own that it missed. */
+export function mergeLimits(model: string[] | undefined, task: string): string[] {
+  const have = (model ?? []).map((l) => l.trim()).filter(Boolean);
+  const words = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9$]+/g) ?? []);
+  for (const own of limitsInTask(task)) {
+    const w = words(own);
+    const all = words(have.join(' '));
+    const covered = [...w].filter((x) => all.has(x)).length >= Math.ceil(w.size * 0.6);
+    if (!covered) have.push(own);
+  }
+  return have.slice(0, 8);
+}
+
 export const PLAN_PROMPT = [
   'Plan how to do the task in a web browser, in 2 to 8 short concrete steps.',
   'startUrl: the exact https address to begin at if the task names a site or clearly needs one (go straight to the relevant section when you know its address), or "" to stay on the current page or when unsure.',
   'Include gathering the facts needed to decide well before changing anything. When the task asks for the best, cheapest or earliest option, look at several before choosing.',
   'finishedWhen: what must be true for the task to be done. If the task only asks to find, check or tell, it is done when the answer is reported, not when anything is bought, booked or sent.',
-  'limits: every rule the user set, in their words: budgets, dates, times, counts, places, people, things to skip, "don\'t book", "only", "ask me first". [] when there are none.',
+  'limits: every rule the user set, in their words: budgets, dates, times, counts, places, people, things to skip or leave alone ("leave my billing address alone", "don\'t change X"), "don\'t book", "only", "ask me first". [] when there are none.',
   'When the task is ambiguous, plan the most likely reading and say it in the first step.',
   '"Next" or "previous" class, course or item means the neighbouring entry in the site\'s list of them, relative to the current page, not the next one by time, unless the task says so.',
 ].join('\n');
@@ -189,7 +213,7 @@ export const PLAN_PROMPT = [
 export async function makePlan(ctx: AgentContext, stuck = ''): Promise<Plan> {
   try {
     await updateAgentHUD(ctx.wc, 'Planning', '');
-    return await askRoleJson<Plan>(
+    const plan = await askRoleJson<Plan>(
       'planner',
       ctx.settings,
       [
@@ -199,8 +223,9 @@ export async function makePlan(ctx: AgentContext, stuck = ''): Promise<Plan> {
       { type: 'object', properties: { limits: { type: 'array', items: { type: 'string', maxLength: 120 }, maxItems: 6 }, startUrl: { type: 'string', maxLength: 150 }, steps: { type: 'array', items: { type: 'string', maxLength: 140 }, minItems: 1, maxItems: 8 }, finishedWhen: { type: 'string', maxLength: 200 } } },
       { signal: ctx.signal, maxTokens: 500 }
     );
+    return { ...plan, limits: mergeLimits(plan.limits, ctx.prompt) };
   } catch {
-    return { startUrl: '', steps: [], finishedWhen: '' };
+    return { startUrl: '', steps: [], finishedWhen: '', limits: limitsInTask(ctx.prompt) };
   }
 }
 

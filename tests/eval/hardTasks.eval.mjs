@@ -45,7 +45,7 @@ async function scenario(kind, prompt, run, check) {
   let answer;
   try {
     answer = await run();
-    const why = check(answer);
+    const why = check(answer) || (answer?.question !== undefined && answer.question && !/\?\s*$/.test(answer.question) ? `the question is cut off: "${answer.question}"` : '');
     record(kind, prompt, answer, !why, why || '');
     assert.ok(!why, `${why}\nAnswer: ${JSON.stringify(answer, null, 1).slice(0, 1500)}`);
   } catch (err) {
@@ -64,11 +64,11 @@ const PLANS = [
   ['find me a dentist near me that takes delta dental and book the earliest saturday appointment', (p) =>
     !agents(p).includes('browser') ? 'booking needs the browser agent' :
     agents(p).includes('email') ? 'nobody asked for an email' :
-    !has(steps(p), /delta/, /saturday/) ? 'lost "delta dental" or "saturday"' : ''],
+    !has(steps(p), /delta/i, /saturday/i) ? 'lost "delta dental" or "saturday"' : ''],
   ["find cheap flights from boston to denver for thanksgiving and tell me the best one, don't book", (p) =>
     agents(p).includes('email') ? 'nobody asked for an email' :
     p.tasks.some((t) => /\bbook\b/i.test(t.input) && !/\b(don'?t|do not|not|never|without)\b[^.]*\bbook/i.test(t.input)) ? 'a step books, though the user said not to' :
-    !has(steps(p), /boston/, /denver/) ? 'lost the cities' : ''],
+    !has(steps(p), /boston/i, /denver/i) ? 'lost the cities' : ''],
   ['plan a 3 day trip to montreal under $600 including hotel and things to do', (p) =>
     !has(steps(p), /600/) ? 'lost the $600 budget' : !has(steps(p), /montr/i) ? 'lost Montreal' : ''],
   ['read my last 5 emails and reply to the ones that need a reply', (p) =>
@@ -81,7 +81,7 @@ const PLANS = [
   ['send a reminder to everyone in my contacts who hasn\'t paid', (p) =>
     agents(p)[0] === 'email' && p.tasks.length === 1 ? 'must first find out who has not paid' : ''],
   ['book the cheapest hotel in chicago for this weekend but don\'t spend more than $150 a night, and only if it has free cancellation', (p) =>
-    !agents(p).includes('browser') ? 'booking needs the browser agent' : !has(steps(p), /150/, /cancel/) ? 'lost the $150 cap or the free-cancellation rule' : ''],
+    !agents(p).includes('browser') ? 'booking needs the browser agent' : !has(steps(p), /150/, /cancel/i) ? 'lost the $150 cap or the free-cancellation rule' : ''],
   ['research the top 3 standing desks under $400, put them in a spreadsheet, and email it to sam@example.com', (p) =>
     !agents(p).includes('research') || !agents(p).includes('code') || !agents(p).includes('email') ? `needs research, a spreadsheet and an email, got ${agents(p).join(' > ')}` : !has(steps(p), /400/) ? 'lost the $400 cap' : ''],
   ['find out when my next class is', (p) => (agents(p).includes('research') ? 'a personal timetable is not on the public web' : '')],
@@ -92,9 +92,17 @@ for (const [goal, check] of PLANS) {
   test(`plan: ${goal}`, { skip }, () => scenario('plan', goal, () => plan(goal), check));
 }
 
+// The same path a chat message takes: a reference is resolved first, then planned.
+async function planInChat(goal, history) {
+  const h = history.map(([role, content]) => ({ role, content }));
+  const r = orch.needsContext(goal) ? await orch.resolveReference(goal, h, settings, undefined, signal()) : { goal };
+  if (!r.goal) return { question: r.question, tasks: [] };
+  return plan(r.goal, h.slice(-4).map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n'));
+}
+
 test('plan: "the second one" is understood from the chat', { skip }, () =>
-  scenario('plan', 'compare… then "order the second one"', () =>
-    plan('order the second one on amazon', 'USER: find me 3 usb-c hubs under $40 on amazon\nASSISTANT: 1. Anker 7-in-1, $34.99\n2. UGREEN 5-in-1, $25.99\n3. Satechi 4-port, $39.99'),
+  scenario('plan', 'list of hubs, then "order the second one on amazon"', () =>
+    planInChat('order the second one on amazon', [['user', 'find me 3 usb-c hubs under $40 on amazon'], ['assistant', '1. Anker 7-in-1, $34.99\n2. UGREEN 5-in-1, $25.99\n3. Satechi 4-port, $39.99']]),
   (p) => (!agents(p).includes('browser') ? 'ordering needs the browser agent' : !has(steps(p), /ugreen/i) ? 'did not work out that "the second one" is the UGREEN hub' : '')));
 
 // --- 2. Questions up front: does it ask for what it needs, and only that? -----------------------------------
