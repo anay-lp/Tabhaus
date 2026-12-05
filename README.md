@@ -166,6 +166,16 @@ The connector points at this folder. If you move or re-clone it, run step 2 agai
 - *Planning fails or the model returns HTTP 501:* use a `-qat` or other GGUF-based Ollama tag (see the tip in step 3).
 - *Tasks stall after a step or two:* the model is probably too small; try a larger one.
 
+## Asking for complicated things
+
+You can ask in one go for work with several parts, limits and loose wording. What the agent does with it:
+
+- **Every part gets a step.** "Research the 5 best keyboards under $80 and put them in a spreadsheet" researches, then builds the spreadsheet, then checks the file. "Summarize this page and email it to Sam" reads the page first, then writes the email. "Update plugins on acme.com and bobsbakery.com, then email me a summary" updates the sites, then sends the report.
+- **Your limits are kept.** Budgets, dates, counts, "skip X", "only Y", "ask me first" and "don't book" are written down before it starts, shown in the log as *Keeping to: …*, followed on every step, and checked before it says it is done. "Find" or "tell me" means it reports back; it does not buy or book.
+- **It asks before it starts, not halfway.** Tasks that act for you (book, register, apply, fill in a form) ask up front for details only you know, such as a date or a delivery address. It never asks for passwords or card numbers, and it does not ask for what you already said or what it already knows.
+- **"It" and "that" are read from the chat.** "Buy the cheapest one" or "make it shorter" right after a list or a draft means that list or draft. When nothing earlier explains it, the agent asks what you mean instead of guessing.
+- **School work and client sites.** "What's due before Friday?", "anything overdue on Moodle?" and "what's due this weekend?" list the right window. For WordPress, sites can be named without `https://`, "except acme.com" leaves that site alone, and conditions it cannot check itself ("skip any that run WooCommerce") are quoted back on the approval card so you can untick those sites.
+
 ## Safety model
 
 - **Approvals.** Sending, submitting, buying, deleting, and calls to MCP tools pause for your OK. "Turbo" skips approvals for ordinary steps, but graded coursework and some site updates still ask. Scheduled runs never use Turbo.
@@ -189,6 +199,12 @@ AB_MODEL=gemma4:26b-a4b-it-qat npm run test:live   # real model against the real
 ```
 
 ```bash
+AB_MODEL=gemma4:26b-a4b-it-qat npm run test:eval   # hard, multi-step and vague requests against a real model
+```
+
+The eval checks what the model understands before it touches a page: the plan for each request, the questions it asks first, the limits it writes down, and how it reads "it" or "the cheapest one". Add `EVAL_OUT=results.md` for a table of every answer, and `AB_BASE_URL=http://host:port/v1` for a server other than Ollama on this computer. Run `npm run build` first. The same requests are checked without a model in `tests/unit/hardTasks.test.cjs`, which `npm test` runs.
+
+```bash
 npm run test:extension   # side panel in a scratch browser profile; AB_BROWSER=/path/to/browser to pick one
 ```
 
@@ -201,6 +217,7 @@ Code identifiers still use the project's old name (`agent-browser`, `window.agen
 | `electron/modelRouter.ts` | OpenAI-compatible client, per-role model routing, JSON output |
 | `electron/modelDiscovery.ts`, `modelAdvisor.ts` | Finds models already on the computer; detects the hardware and suggests models that fit |
 | `electron/actionGate.ts`, `preflight.ts` | Approvals and up-front questions |
+| `tests/eval/` | Real-model eval of hard requests (`npm run test:eval`) |
 | `electron/chromeAgent.ts`, `chromeTab.ts` | Service side of the extension bridge |
 | `electron/toolSandbox.ts` | Sandboxed script runner |
 | `chrome/extension/` | The MV3 extension; `chrome/host/host.cjs` is the native messaging host |

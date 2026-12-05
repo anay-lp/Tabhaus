@@ -81,6 +81,19 @@ type Draft = Pick<SubTask, 'title' | 'agentType' | 'input'> & { after?: number[]
 const BROWSER_AGENTS: SubAgentType[] = ['browser', 'game', 'email'];
 const MAX_PARALLEL = 4;
 
+export const PLANNER_PROMPT = [
+  'Break the request into the fewest steps that do exactly what was asked and nothing more.',
+  'Agents: research (only when the user just wants public information to read and compare), browser (operate websites and the user\'s own accounts: anything about "my ...", anything that must be booked, bought, changed, checked, cancelled or filled in on a site; it can also look things up as it goes), code (run scripts; write documents, spreadsheets, PDFs), email (write and send a new email to someone).',
+  'Rules:',
+  '- Copy every limit the user set into the instruction of each step it affects, word for word: budgets, dates, counts, places, "don\'t book", "skip X", "only Y", "ask me first".',
+  '- Finding something and then acting on it (book, buy, apply, sign up, cancel) is one browser step, so the same tab carries the choice through. Never add an action the user did not ask for: "find" or "tell me" means report, not buy or book.',
+  '- Reading the user\'s inbox, accounts, courses or files is browser work, never email or research. Use email only to send a new message.',
+  '- When the user wants a file (spreadsheet, PDF, document, slides), add a code step after the steps that gather its content.',
+  '- When a request has several goals, keep every one; do not drop the last part.',
+  '- Each instruction must make sense on its own: name the site, item, people and limits instead of writing "it" or "them".',
+  '"after" lists the 0-based numbers of earlier steps whose results this step needs; leave it empty when the step can run in parallel.',
+].join('\n');
+
 const PLAN_SCHEMA = {
   type: 'object',
   properties: {
@@ -104,7 +117,10 @@ const PLAN_SCHEMA = {
 /** "compare X, Y and Z" / "X vs Y" → the separate things to research in parallel. */
 export function comparisonItems(goal: string): string[] {
   const topic = stripQuestion(goal).replace(/[?.!]+$/, '');
+  // "compare the price, weight and battery life of A, B and C": the things come after "of".
+  const aspects = topic.match(/^(?:compare|comparison of)\s+(?:the\s+)?(?:[\w$/-]+(?:\s+[\w$/-]+)?(?:\s*,\s*|\s+and\s+)?){1,6}\s+(?:of|between|for|across)\s+(?:the\s+)?(.+)$/i)?.[1];
   const m =
+    (aspects && /,|\s(?:and|vs\.?|versus)\s/i.test(aspects) ? aspects : null) ||
     topic.match(/^(?:compare|comparison of|difference[s]? between)\s+(.+)$/i)?.[1] ||
     (/\s+(?:vs\.?|versus)\s+/i.test(topic) ? topic : null);
   if (!m) return [];
@@ -118,9 +134,9 @@ export function comparisonItems(goal: string): string[] {
 
 /** Splits "do A and then do B" when the halves need different agents. */
 export function splitCompound(goal: string): string[] {
-  const VERBS = '(?:research|search|find|look up|email|send|write|create|make|generate|save|open|go to|play|run|build|compare|summari[sz]e|draft|compose|apply|fill)';
+  const VERBS = '(?:research|search|find|look up|email|send|write|create|make|generate|save|open|go to|play|run|build|compare|summari[sz]e|draft|compose|apply|fill|put|turn|export|organi[sz]e|tabulate|chart|plot|book|reserve|buy|order|schedule|cancel|reply|post|share|translate|text|tell me|give me|list)';
   return goal
-    .split(new RegExp(`(?:,?\\s+(?:and\\s+then|then|and\\s+also|and)|[.;])\\s+(?=${VERBS}\\b)`, 'i'))
+    .split(new RegExp(`(?:,?\\s+(?:and\\s+then|then|and\\s+also|and)|[.;,])\\s+(?=${VERBS}\\b)`, 'i'))
     .map((s) => s.trim())
     .filter((s) => s.length > 3);
 }
@@ -138,6 +154,81 @@ function kindOf(part: string): SubAgentType {
   return /^(?:what|who|when|where|why|how|which|is|are|was|were|does|do|did)\b/i.test(part) && !/\b(?:my|mine|our)\b/i.test(part) ? 'research' : 'browser';
 }
 
+const ON_PAGE = /\b(?:this|the current|the open|that) (?:[\w-]+ )?(?:page|video|article|tab|site|post|thread|listing|recipe|paper|job(?: posting)?)\b/i;
+const MY_ACCOUNT = /\bmy (?:canvas|moodle|blackboard|brightspace|schoology|google classroom|classroom|gmail|e-?mail|inbox|google drive|drive|notion|calendar|portal|course(?:s| page)?|class notes|lecture notes|notes on|account)\b/i;
+
+/**
+ * Requests that point at something earlier ("make it better", "buy the cheapest one", "do the thing we talked about")
+ * and cannot be understood on their own.
+ */
+export function needsContext(goal: string): boolean {
+  const g = goal.trim().replace(/[.!?]+$/, '');
+  if (g.split(/\s+/).length > 14) return false;
+  return (
+    /\b(?:the thing|what|that thing|the stuff|the idea) (?:we|i|you) (?:talked|spoke|discussed|chatted|said|mentioned|agreed)\b/i.test(g) ||
+    /^(?:please\s+|can you\s+|could you\s+|now\s+|ok(?:ay)?,?\s+|and\s+)*(?:make|fix|improve|redo|change|shorten|expand|rewrite|tweak|polish|clean up|finish|send|share|buy|order|book|delete|remove|cancel|use|do|try|undo)\s+(?:it|that|them|those|these|the (?:same|thing|one|cheapest one|first one|second one|last one|other one|best one|formatting|wording|tone|layout|rest)|the (?:\w+ )?one)(?:\s+(?:on|from|at|in) (?:the )?[\w.-]+)?(?:\s+(?:again|better|shorter|longer|nicer|more \w+|less \w+|for me|instead|too|now|in \w+|but [\w\s',]{1,40}))*$/i.test(g) ||
+    /^(?:the )?(?:first|second|third|last|cheapest|best|other) one(?: please)?$/i.test(g) ||
+    /^(?:same (?:thing|as before|again)|like before|do (?:it|that) again|again)$/i.test(g)
+  );
+}
+
+/** The question to ask when nothing earlier explains the request. */
+export function clarifyingQuestion(goal: string): string {
+  const g = goal.trim().replace(/[.!?]+$/, '');
+  const what = /\b(?:buy|order|book|cheapest|one)\b/i.test(g)
+    ? 'which item or listing you mean (paste a link, or open the page first)'
+    : /\b(?:talked|spoke|discussed|said|mentioned|agreed)\b/i.test(g)
+      ? 'what that task was (I only remember this chat and what is saved in memory, and neither mentions it)'
+      : 'what “it” is (open the page, attach the file, or paste the text)';
+  return `I am not sure what “${g}” refers to, and I would rather ask than guess. Could you tell me ${what}?`;
+}
+
+/** "The cheapest one", "the second one": picked straight from the numbered list in the last reply, when there is one. */
+export function pickFromList(goal: string, reply: string): string | null {
+  const items = [...reply.matchAll(/(?:^|\n|\s)(\d{1,2})[.)]\s+([^\n]+?)(?=\s+\d{1,2}[.)]\s|\n|$)/g)].map((m) => ({ n: Number(m[1]), text: m[2].trim().replace(/[,;]\s*$/, '') }));
+  if (items.length < 2) return null;
+  const price = (t: string) => Number(t.match(/[$£€]\s?(\d[\d,]*(?:\.\d+)?)/)?.[1]?.replace(/,/g, '') ?? NaN);
+  const g = goal.toLowerCase();
+  const ord = ['first', 'second', 'third', 'fourth', 'fifth'].findIndex((w) => new RegExp(`\\b${w}\\b`).test(g));
+  if (ord >= 0) return items.find((i) => i.n === ord + 1)?.text ?? null;
+  if (/\blast\b/.test(g)) return items[items.length - 1].text;
+  const priced = items.filter((i) => !Number.isNaN(price(i.text)));
+  if (priced.length >= 2 && /\b(cheapest|least expensive|lowest price|lowest-priced)\b/.test(g)) return priced.reduce((a, b) => (price(b.text) < price(a.text) ? b : a)).text;
+  if (priced.length >= 2 && /\b(most expensive|priciest|highest price)\b/.test(g)) return priced.reduce((a, b) => (price(b.text) > price(a.text) ? b : a)).text;
+  return null;
+}
+
+/** Turns a request that points back ("make it better") into a standalone one, or returns the question to ask instead. */
+export async function resolveReference(
+  goal: string,
+  history: Array<{ role: 'user' | 'assistant'; content: string }>,
+  settings: AgentSettings,
+  startUrl: string | undefined,
+  signal?: AbortSignal
+): Promise<{ goal: string; question: string }> {
+  // With a page open and no earlier chat, "this" and "the cheapest one" mean what is on the page.
+  const onPage = Boolean(startUrl && /^https?:/i.test(startUrl)) && !/\b(?:talked|spoke|discussed|said|mentioned|agreed)\b/i.test(goal);
+  const recent = history.slice(-6);
+  if (!recent.length) return onPage ? { goal, question: '' } : { goal: '', question: clarifyingQuestion(goal) };
+  const lastReply = [...recent].reverse().find((m) => m.role === 'assistant')?.content ?? '';
+  const lastAsk = [...recent].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const picked = pickFromList(goal, lastReply);
+  if (picked) return { goal: `${goal.replace(/\b(?:the )?(?:first|second|third|fourth|fifth|last|cheapest|least expensive|most expensive|priciest)(?: one)?\b/i, `“${picked}”`)} (from the earlier request: ${lastAsk.slice(0, 200)})`, question: '' };
+  const r = await askRoleJson<{ clear: boolean; request: string; question: string }>(
+    'planner',
+    settings,
+    [
+      { role: 'system', content: 'The user\'s latest message points back at something earlier. Using only the conversation, rewrite it as one standalone request that names the thing, site, item and every limit. When the conversation has a list, a draft, a page or a result that the message can refer to, it is clear: "it" is the latest draft or result, "the cheapest" or "the second one" is that item in the list. Missing details such as how short or which colour are not a reason to ask: keep the wording and let the work choose a sensible default. Set clear to false and write one short question only when nothing in the conversation could be meant. Never invent names, addresses or items.' },
+      { role: 'user', content: `CONVERSATION:\n${recent.map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 700)}`).join('\n')}${onPage ? `\nOPEN PAGE: ${startUrl}` : ''}\n\nLATEST MESSAGE: ${goal}` },
+    ],
+    { type: 'object', properties: { request: { type: 'string', maxLength: 400 }, question: { type: 'string', maxLength: 200 }, clear: { type: 'boolean' } } },
+    { signal, maxTokens: 300, timeoutMs: 60_000 }
+  ).catch(() => null);
+  if (r?.clear && r.request.trim().length > 8) return { goal: r.request.trim(), question: '' };
+  const q = r?.question?.trim() ?? '';
+  return onPage ? { goal, question: '' } : { goal: '', question: /\?$/.test(q) && q.length > 12 ? q : clarifyingQuestion(goal) };
+}
+
 /** True when the wording alone settles which agent fits. Everything else goes to the planner model. */
 function isClear(goal: string): boolean {
   if (/\b(my|mine|our)\b/i.test(goal) && kindOf(goal) === 'research') return false;
@@ -146,9 +237,9 @@ function isClear(goal: string): boolean {
 
 /** Deterministic plans for requests whose shape is clear; null means "ask the planner model". */
 export function heuristicPlan(goal: string, hasAttachment: boolean): Draft[] | null {
-  // Workflows that own the whole tab run as one agent.
-  if (isWordPressIntent(goal)) return [{ title: 'Update WordPress sites', agentType: 'browser', input: goal }];
-  if (isDueWorkIntent(goal)) return [{ title: 'Find and work on assignments', agentType: 'browser', input: goal }];
+  // Workflows that own the whole tab run as one agent, with an email of the result when one is asked for.
+  if (isWordPressIntent(goal)) return thenEmail([{ title: 'Update WordPress sites', agentType: 'browser', input: goal }], goal);
+  if (isDueWorkIntent(goal)) return thenEmail([{ title: 'Find and work on assignments', agentType: 'browser', input: goal }], goal);
   if (isHomeworkIntent(goal)) return [{ title: 'Work through homework', agentType: 'browser', input: goal }];
   if (isJobWorkflowIntent(goal) || isAssignmentWorkflowIntent(goal) || isAccountLoginIntent(goal)) {
     return [{ title: isJobWorkflowIntent(goal) ? 'Apply to jobs' : isAssignmentWorkflowIntent(goal) ? 'Complete assignment' : 'Sign in to accounts', agentType: 'browser', input: goal }];
@@ -158,9 +249,19 @@ export function heuristicPlan(goal: string, hasAttachment: boolean): Draft[] | n
   if (/^(?:please\s+|can you\s+|could you\s+)*(?:go to|open|visit|navigate to|log ?in to|sign ?in to)\b/i.test(goal) && !isEmailWorkflowIntent(goal) && !isGameWorkflowIntent(goal) && !pickKind(goal)) {
     return [{ title: 'Work in the browser', agentType: 'browser', input: goal }];
   }
-  if (isPageQuestion(goal)) return [{ title: 'Read this page', agentType: 'browser', input: goal }];
-
   const parts = splitCompound(goal);
+  if (isPageQuestion(goal) || isPageQuestion(parts[0] ?? '')) {
+    // "Summarize this page and email it to Sam" / "translate this page and save it as a PDF": read first, then deliver.
+    const rest = parts.slice(1).map((p) => ({ p, k: kindOf(p) }));
+    if (rest.length && rest.every((r) => r.k === 'email' || r.k === 'code')) {
+      const drafts: Draft[] = [{ title: 'Read this page', agentType: 'browser', input: parts[0] }];
+      for (const r of rest) drafts.push({ title: titleFor(r.k, r.p), agentType: r.k, input: `${r.p}\n\n(Whole request: ${goal})`, after: [drafts.length - 1] });
+      if (rest.some((r) => r.k === 'code')) drafts.push({ title: 'Check the files', agentType: 'verify', input: goal, after: drafts.map((d, i) => (d.agentType === 'code' ? i : -1)).filter((i) => i >= 0) });
+      return drafts;
+    }
+    if (isPageQuestion(goal)) return [{ title: 'Read this page', agentType: 'browser', input: goal }];
+  }
+
   if (parts.length > 1 && parts.length <= 4) {
     const kinds = parts.map(kindOf);
     const distinct = new Set(kinds);
@@ -205,6 +306,15 @@ export function heuristicPlan(goal: string, hasAttachment: boolean): Draft[] | n
     return [{ title: 'Research the web', agentType: 'research', input: goal }];
   }
   if (kind === 'code') {
+    // A file made from what is on the open page, or from the user's own accounts, needs that read first.
+    const source = ON_PAGE.test(goal) ? 'Read this page' : MY_ACCOUNT.test(goal) ? 'Gather your material' : '';
+    if (source) {
+      return [
+        { title: source, agentType: 'browser', input: `Collect the material this request needs and report it in full (do not change anything): ${goal}` },
+        { title: titleFor('code', goal), agentType: 'code', input: goal, after: [0] },
+        { title: 'Check the files', agentType: 'verify', input: goal, after: [1] },
+      ];
+    }
     const needsWeb = /\b(research|latest|current|news|look up|sources|cited|from the web|online)\b/i.test(goal);
     return [
       ...(needsWeb ? [{ title: 'Gather sources', agentType: 'research' as const, input: goal }] : []),
@@ -213,6 +323,13 @@ export function heuristicPlan(goal: string, hasAttachment: boolean): Draft[] | n
     ];
   }
   return parts.length > 2 || !isClear(goal) ? null : [{ title: 'Work in the browser', agentType: 'browser', input: goal }];
+}
+
+/** "…, then email me a summary": the report goes out after the work, as its own step. */
+function thenEmail(drafts: Draft[], goal: string): Draft[] {
+  const parts = splitCompound(goal);
+  const last = parts[parts.length - 1];
+  return parts.length > 1 && isEmailWorkflowIntent(last) ? [...drafts, { title: 'Email the result', agentType: 'email', input: `${last}\n\n(Whole request: ${goal})`, after: [drafts.length - 1] }] : drafts;
 }
 
 function lastLayer(drafts: Draft[]): number[] {
@@ -390,7 +507,7 @@ export class ComputerOrchestrator {
 
   // --- Planning ---------------------------------------------------------------
 
-  public async planTask(goal: string, settings: AgentSettings, hasAttachment = false, signal?: AbortSignal): Promise<TaskPlan> {
+  public async planTask(goal: string, settings: AgentSettings, hasAttachment = false, signal?: AbortSignal, context = ''): Promise<TaskPlan> {
     let drafts: Draft[] | null = null;
     const { tools } = await mcpManager.listTools().catch(() => ({ tools: [] }));
     if (tools.length && matchesMcp(goal, tools)) drafts = [{ title: 'Use connected tools', agentType: 'tool', input: goal }];
@@ -404,9 +521,9 @@ export class ComputerOrchestrator {
             {
               role: 'system',
               content:
-                'Break the request into the fewest steps that do exactly what was asked and nothing more. Agents: research (only when the user just wants public information to read), browser (operate websites and the user\'s own accounts: anything about "my ...", and anything that must be changed, checked or done on a site; it can also look things up as it goes), code (run scripts; write documents, spreadsheets, PDFs), email (write and send email). "after" lists the 0-based numbers of earlier steps whose results this step needs; leave it empty when the step can run in parallel.',
+                PLANNER_PROMPT,
             },
-            { role: 'user', content: goal },
+            { role: 'user', content: `${context ? `EARLIER IN THIS CHAT (for what "it", "that" or "the one" means):\n${context}\n\n` : ''}REQUEST: ${goal}` },
           ],
           PLAN_SCHEMA,
           { signal, maxTokens: 700 }
@@ -512,6 +629,16 @@ export class ComputerOrchestrator {
         if (due) goal = `${due.content} and help me complete them`;
       }
 
+      // "Make it better", "buy the cheapest one": work out what "it" is from the chat, or ask instead of guessing.
+      if (!resumed && needsContext(goal)) {
+        const r = await resolveReference(goal, this.history, settings, startUrl, signal);
+        if (signal.aborted) return finish('stopped', 'Stopped.');
+        if (r.goal) {
+          if (r.goal !== goal) this.log('info', `Understood as: "${r.goal.slice(0, 160)}"`);
+          goal = r.goal;
+        } else return finish('completed', r.question);
+      }
+
       await memoryManager.learnFrom(goal).catch(() => []);
       const memory = await memoryManager.getRelevantContext(goal, 6).catch(() => '');
       if (memory) this.log('info', `Using saved memory:\n${memory}`);
@@ -525,7 +652,8 @@ export class ComputerOrchestrator {
         return finish('completed', r);
       }
 
-      const plan = resumed ? restart(resumed) : await this.planTask(goal, settings, Boolean(opts.attachedFilePath), signal);
+      const context = this.history.slice(-4).map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 400)}`).join('\n');
+      const plan = resumed ? restart(resumed) : await this.planTask(goal, settings, Boolean(opts.attachedFilePath), signal, context);
       if (signal.aborted) return finish('stopped', 'Stopped.');
 
       // Ask for what is missing now, not halfway through.
