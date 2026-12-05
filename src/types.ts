@@ -424,6 +424,8 @@ export interface AgentBrowserAPI {
   listMcpTools: () => Promise<{ tools: Array<{ server: string; name: string; description: string }>; errors: string[] }>;
   getModelStatus: () => Promise<ModelStatus>;
   openModelsFolder: () => Promise<string>;
+  /** Opens the setup window, which suggests models that fit this computer. */
+  suggestModels: () => Promise<void>;
   getUserProfile: () => Promise<UserProfile>;
   saveUserProfile: (profile: Partial<UserProfile>) => Promise<UserProfile>;
   onAssistantFeed: (cb: (item: AssistantFeedItem) => void) => () => void;

@@ -43,3 +43,66 @@ export function ensureOllama(baseUrl: string): Promise<boolean> {
 export function stopOllama(): void {
   child?.kill();
 }
+
+export interface PullState {
+  tag: string;
+  status: 'pulling' | 'done' | 'error';
+  /** Ollama's own words for the current step, e.g. "pulling manifest" or "verifying sha256 digest". */
+  detail: string;
+  completed: number;
+  total: number;
+  error?: string;
+}
+
+let pull: PullState | null = null;
+let pullAbort: AbortController | null = null;
+
+export const pullState = (): PullState | null => pull;
+
+export function cancelPull(): void {
+  pullAbort?.abort();
+}
+
+/** Downloads a model through Ollama's API, starting Ollama first if it is installed but not running. */
+export async function pullModel(tag: string): Promise<PullState> {
+  if (pull?.status === 'pulling') return pull;
+  pull = { tag, status: 'pulling', detail: 'Starting Ollama', completed: 0, total: 0 };
+  const state = pull;
+  pullAbort = new AbortController();
+  void (async () => {
+    try {
+      if (!(await ensureOllama('http://localhost:11434'))) throw new Error('Ollama is not installed or did not start.');
+      state.detail = 'Connecting';
+      const res = await fetch('http://localhost:11434/api/pull', { method: 'POST', body: JSON.stringify({ model: tag, stream: true }), signal: pullAbort!.signal });
+      if (!res.ok || !res.body) throw new Error(`Ollama answered ${res.status}.`);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line) as { status?: string; completed?: number; total?: number; error?: string };
+          if (msg.error) throw new Error(msg.error);
+          state.detail = msg.status ?? state.detail;
+          // Each layer reports its own progress; the big one is the model itself.
+          if (msg.total && msg.total >= state.total) {
+            state.total = msg.total;
+            state.completed = msg.completed ?? 0;
+          }
+          if (msg.status === 'success') state.status = 'done';
+        }
+      }
+      if (state.status !== 'done') throw new Error('The download stopped before it finished.');
+    } catch (e) {
+      state.status = 'error';
+      state.error = (e as Error).name === 'AbortError' ? 'Download cancelled.' : (e as Error).message;
+    }
+  })();
+  return state;
+}

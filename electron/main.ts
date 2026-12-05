@@ -16,7 +16,9 @@ import { discoverModels, ensureDropFolder, memoryBudgetB, pickBestModel } from '
 import { disposeLocalModels, listEmbeddedModels } from './localModel';
 import { readResume } from './preflight';
 import { siteStore } from './siteStore';
-import { ensureOllama, stopOllama } from './ollama';
+import { cancelPull, ensureOllama, pullModel, pullState, stopOllama } from './ollama';
+import { allowedLinks, currentAdvice, MODEL_CATALOG } from './modelAdvisor';
+import { ollamaBinary } from './platform';
 import { Autofill, loginForms } from './autofill';
 import { siteBehindGoogle, signInWithChrome } from './chromeSignIn';
 import { ChromeAgent, hostInstalled, installedBrowsers, installHost, prepareExtensionFolder } from './chromeAgent';
@@ -962,10 +964,10 @@ async function createSetupWindow(): Promise<void> {
 let extensionFolder: string | null = null;
 const extensionFolderPath = () => (extensionFolder ??= prepareExtensionFolder());
 
-function handleSetup(channel: string, fn: () => unknown) {
-  ipcMain.handle(channel, (event) => {
+function handleSetup(channel: string, fn: (...args: unknown[]) => unknown) {
+  ipcMain.handle(channel, (event, ...args) => {
     if (!setupWindow || event.sender !== setupWindow.webContents) throw new Error('Not allowed.');
-    return fn();
+    return fn(...args);
   });
 }
 handleSetup('setup:status', async () => {
@@ -981,6 +983,27 @@ handleSetup('setup:show-extension-folder', () => shell.openPath(extensionFolderP
 handleSetup('setup:open-models-folder', async () => shell.openPath(await ensureDropFolder(app.getPath('userData'))));
 handleSetup('setup:get-ollama', () => shell.openExternal('https://ollama.com/download'));
 handleSetup('setup:open-app', () => createMainWindow());
+// No model yet: what this computer can run, and help getting it.
+handleSetup('setup:advice', async () => ({ ...(await currentAdvice()), ollamaInstalled: Boolean(ollamaBinary()) }));
+handleSetup('setup:open-link', (url) => {
+  if (typeof url !== 'string' || !allowedLinks().has(url)) throw new Error('Not allowed.');
+  return shell.openExternal(url);
+});
+handleSetup('setup:copy-text', (text) => {
+  if (typeof text !== 'string' || text.length > 300) throw new Error('Not allowed.');
+  clipboard.writeText(text);
+});
+handleSetup('setup:pull', (tag) => {
+  if (typeof tag !== 'string' || !MODEL_CATALOG.some((m) => m.ollama.tag === tag)) throw new Error('Not allowed.');
+  autoPick = null;
+  return pullModel(tag);
+});
+handleSetup('setup:pull-status', () => {
+  const p = pullState();
+  if (p?.status === 'done') autoPick = null;
+  return p;
+});
+handleSetup('setup:cancel-pull', () => cancelPull());
 
 /** What opening the app shows: the setup page for an installed copy, the full window from a checkout. */
 const showStartWindow = () => (app.isPackaged && !process.argv.includes('--full') ? createSetupWindow() : createMainWindow());
@@ -1606,6 +1629,7 @@ app.whenReady().then(async () => {
     return { servers, roles: await describeRoles(settings), embedded: await listEmbeddedModels(), discovered: found, active: { baseUrl: settings.baseUrl, model: settings.model } };
   });
   handleTrusted('models:open-folder', async () => shell.openPath(await ensureDropFolder(app.getPath('userData'))));
+  handleTrusted('models:suggest', () => createSetupWindow());
 
   // Memory
   handleTrusted('memory:get-all', () => memoryManager.getAll());

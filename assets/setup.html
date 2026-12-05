@@ -27,10 +27,51 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .status { color: var(--muted); }
   .done .status { color: var(--ok); font-weight: 600; }
+  main.wide { max-width: 760px; }
+  a.link { color: var(--accent); font-weight: 600; text-decoration: none; cursor: pointer; }
+  a.link:hover { text-decoration: underline; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  /* What this computer has */
+  .specs { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px; margin: 10px 0 6px; }
+  .spec { border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 8px 10px; min-width: 0; }
+  .spec b { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spec span { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .warn { border: 1px solid #d9a441; background: color-mix(in srgb, #d9a441 12%, transparent); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+  /* Suggested models */
+  .models { display: grid; gap: 10px; margin-top: 12px; }
+  .model { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--bg); min-width: 0; }
+  .model.rec { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .mhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+  .mhead h3 { margin: 0; font-size: 15px; }
+  .maker { color: var(--muted); font-size: 12px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+  .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--line); white-space: nowrap; }
+  .pill.rec { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pill.fast { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+  .pill.good { color: #3b82c4; border-color: color-mix(in srgb, #3b82c4 45%, transparent); }
+  .pill.slow { color: #b7791f; border-color: color-mix(in srgb, #b7791f 45%, transparent); }
+  .tabs { display: flex; gap: 4px; margin: 10px 0 8px; border-bottom: 1px solid var(--line); }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 8px; color: var(--muted); }
+  .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+  .steps { margin: 0; padding-left: 20px; }
+  .steps li { margin: 6px 0; }
+  .steps li.ok::marker { color: var(--ok); }
+  .cmd { display: flex; align-items: center; gap: 6px; margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); padding: 4px 4px 4px 10px; min-width: 0; }
+  .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 4px 0; }
+  .cmd button { padding: 3px 9px; font-size: 12px; flex: none; }
+  .bar { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin: 6px 0 2px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  .more { margin-top: 12px; }
+  .toggle { padding: 4px 10px; font-size: 12px; }
+  button:disabled { opacity: .55; cursor: default; }
+  button:focus-visible, a.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (min-width: 720px) { .model .body { display: grid; grid-template-columns: 1fr; } }
+  @media (max-width: 480px) { main { padding: 18px 12px 24px; } section { padding: 14px 12px; } .pills { margin-left: 0; width: 100%; } }
 </style>
 </head>
 <body>
-<main>
+<main id="main">
   <header>
     <img src="logo.svg" alt="">
     <div><h1>Set up Tabhaus</h1><p class="sub">Two steps. Everything runs on this computer.</p></div>
@@ -40,8 +81,14 @@
     <h2><span class="n">1</span> A local model</h2>
     <p class="status" id="model-status">Looking for models on this computer…</p>
     <div id="model-help" hidden>
-      <p>Tabhaus needs a model to think with. Either install Ollama (then run <code>ollama pull qwen3:8b</code>), or drop a <code>.gguf</code> model file into the models folder. Tabhaus finds it by itself.</p>
-      <div class="row"><button class="primary" id="get-ollama">Get Ollama</button><button id="models-folder">Open models folder</button></div>
+      <p>Tabhaus needs a model to think with. Here is what this computer has, and the models that will run well on it.</p>
+      <div class="specs" id="specs"><div class="spec"><span>Checking</span><b>this computer…</b></div></div>
+      <p class="small muted" id="spec-summary"></p>
+      <div class="warn small" id="advice-warning" hidden></div>
+      <div class="models" id="models"></div>
+      <p class="small muted more" id="too-big" hidden></p>
+      <p class="small muted">Prefer another model? Browse the <a class="link" data-href="https://ollama.com/library">Ollama library</a> or <a class="link" data-href="https://huggingface.co/models?library=gguf">GGUF models on Hugging Face</a>. A 4-bit model that fits in your memory is a good rule of thumb.</p>
+      <div class="row"><button id="get-ollama">Get Ollama</button><button id="models-folder">Open models folder</button></div>
     </div>
   </section>
 
@@ -70,6 +117,142 @@
   $('models-folder').onclick = () => api.openModelsFolder();
   $('get-ollama').onclick = () => api.getOllama();
   $('open-app').onclick = () => api.openApp();
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-href]');
+    if (a) { e.preventDefault(); api.openLink(a.dataset.href); }
+  });
+
+  // ---- No model yet: suggestions that fit this computer ----
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') n.className = v;
+      else if (k === 'text') n.textContent = v;
+      else if (k.startsWith('on')) n[k] = v;
+      else if (v !== false && v != null) n.setAttribute(k, v);
+    }
+    for (const kid of kids.flat()) if (kid != null) n.append(kid);
+    return n;
+  };
+  const gb = (bytes) => `${Math.round(bytes / 1e9)} GB`;
+  const gib = (bytes) => `${Math.round(bytes / 1024 ** 3)} GB`; // memory is sold in binary GB
+  const link = (href, text) => el('a', { class: 'link', 'data-href': href, href: '#', text });
+  function copyRow(text) {
+    const btn = el('button', { type: 'button', text: 'Copy', 'aria-label': `Copy ${text}` });
+    btn.onclick = async () => { await api.copyText(text); btn.textContent = 'Copied'; setTimeout(() => (btn.textContent = 'Copy'), 1500); };
+    return el('div', { class: 'cmd' }, el('code', { text }), btn);
+  }
+  let adviceData = null;
+  let adviceShown = false;
+  let pulling = null;
+  const tabChoice = {};
+  const expanded = {};
+
+  function installStep(hw, installed) {
+    if (installed) return el('li', { class: 'ok' }, el('b', { text: 'Ollama is installed.' }), ' Tabhaus starts it when needed.');
+    const how = hw.platform === 'darwin'
+      ? ['Download the Mac app from ', link('https://ollama.com/download', 'ollama.com/download'), ' and open it, or in Terminal run:', copyRow('brew install ollama')]
+      : hw.platform === 'win32'
+        ? ['Download the Windows installer from ', link('https://ollama.com/download', 'ollama.com/download'), ' and run it.']
+        : ['In a terminal run:', copyRow('curl -fsSL https://ollama.com/install.sh | sh'), 'More options at ', link('https://ollama.com/download', 'ollama.com/download'), '.'];
+    return el('li', {}, el('b', { text: 'Install Ollama. ' }), ...how);
+  }
+
+  function ollamaSteps(m, hw, installed) {
+    const mine = pulling && pulling.tag === m.ollama.tag ? pulling : null;
+    const busy = pulling && pulling.status === 'pulling';
+    const dl = el('button', { type: 'button', class: 'primary', text: mine?.status === 'pulling' ? 'Downloading…' : 'Download now', disabled: !installed || busy ? '' : false });
+    dl.onclick = async () => { pulling = await api.pull(m.ollama.tag); render(); pollPull(); };
+    const progress = [];
+    if (mine) {
+      const pct = mine.total ? Math.round((mine.completed / mine.total) * 100) : 0;
+      if (mine.status === 'pulling') {
+        const cancel = el('button', { type: 'button', text: 'Cancel' });
+        cancel.onclick = () => api.cancelPull();
+        progress.push(el('div', { class: 'bar' }, el('i', { style: `width:${pct}%` })), el('div', { class: 'small muted' }, `${mine.detail}${mine.total ? ` · ${pct}% of ${gb(mine.total)}` : ''} `, cancel));
+      } else if (mine.status === 'error') progress.push(el('p', { class: 'small', style: 'color:#c0392b', text: `${mine.error} You can also run the command above in a terminal.` }));
+      else progress.push(el('p', { class: 'small', style: 'color:var(--ok)', text: 'Downloaded. Tabhaus is picking it up…' }));
+    }
+    return el('ol', { class: 'steps' },
+      installStep(hw, installed),
+      el('li', {}, el('b', { text: `Download the model (${m.ollama.sizeGB} GB). ` }), `${hw.platform === 'win32' ? 'In PowerShell or Command Prompt' : 'In a terminal'}, run:`, copyRow(m.ollama.command),
+        el('div', { class: 'row' }, dl, el('span', { class: 'small muted', style: 'align-self:center' }, installed ? 'or let Tabhaus run it for you.' : 'Install Ollama first to download from here.')),
+        ...progress),
+      el('li', {}, el('b', { text: 'That’s it. ' }), 'Tabhaus finds the model by itself, and this step turns green. ', link(m.ollama.page, 'Model page on Ollama')));
+  }
+
+  function ggufSteps(m) {
+    const dl = el('button', { type: 'button', class: 'primary', text: `Download ${m.gguf.file}` });
+    dl.onclick = () => api.openLink(m.gguf.download);
+    const folder = el('button', { type: 'button', text: 'Open models folder' });
+    folder.onclick = () => api.openModelsFolder();
+    return el('ol', { class: 'steps' },
+      el('li', {}, el('b', { text: `Download the file (${m.gguf.sizeGB} GB). ` }), 'Your browser saves it to Downloads.', el('div', { class: 'row' }, dl), el('div', { class: 'small muted', style: 'margin-top:4px' }, 'From ', link(m.gguf.page, `huggingface.co/${m.gguf.repo}`), '.')),
+      el('li', {}, el('b', { text: 'Leave it in Downloads, ' }), 'or move it into the models folder. Tabhaus looks in both.', el('div', { class: 'row' }, folder)),
+      el('li', {}, el('b', { text: 'That’s it. ' }), 'Tabhaus runs it with its built-in engine; no other app is needed.'));
+  }
+
+  function modelCard(m, hw, installed) {
+    const tab = tabChoice[m.id] || 'ollama';
+    const tabBtn = (id, text) => {
+      const b = el('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === id), text });
+      b.onclick = () => { tabChoice[m.id] = id; render(); };
+      return b;
+    };
+    const speedText = { fast: 'Fast', good: 'Good speed', slow: 'Slow' }[m.speed];
+    const open = expanded[m.id] ?? m.recommended;
+    const toggle = el('button', { type: 'button', class: 'toggle', 'aria-expanded': String(open), text: open ? 'Hide steps' : 'Show download steps' });
+    toggle.onclick = () => { expanded[m.id] = !open; render(); };
+    return el('article', { class: `model${m.recommended ? ' rec' : ''}`, 'data-model': m.id },
+      el('div', { class: 'mhead' },
+        el('h3', { text: m.name }), el('span', { class: 'maker', text: m.maker }),
+        el('div', { class: 'pills' },
+          m.recommended ? el('span', { class: 'pill rec', text: 'Best for this computer' }) : null,
+          el('span', { class: `pill ${m.speed}`, text: speedText }),
+          el('span', { class: 'pill', text: `${m.ollama.sizeGB} GB` }))),
+      el('p', { class: 'small', style: 'margin:6px 0 0' }, el('b', { text: m.fit + '. ' }), m.blurb),
+      m.diskOk ? null : el('p', { class: 'small', style: 'color:#b7791f;margin:4px 0 0', text: 'Not enough free disk space for this one yet.' }),
+      open ? [el('div', { class: 'tabs', role: 'tablist' }, tabBtn('ollama', 'With Ollama (easiest)'), tabBtn('gguf', 'As a GGUF file')),
+        tab === 'ollama' ? ollamaSteps(m, hw, installed) : ggufSteps(m)] : null,
+      m.recommended ? null : el('div', { class: 'row' }, toggle));
+  }
+
+  function render() {
+    if (!adviceData) return;
+    const { hardware: hw, advice, ollamaInstalled } = adviceData;
+    const gpu = hw.unifiedMemory ? hw.gpus[0]?.name || 'Apple silicon' : (hw.gpus.find((g) => g.vramBytes >= 3.5e9) || hw.gpus[0]);
+    const gpuText = typeof gpu === 'string' ? gpu : gpu ? `${gpu.name.replace(/^NVIDIA /i, '')}${gpu.vramBytes ? ` · ${gib(gpu.vramBytes)}` : ''}` : 'None found';
+    const spec = (label, value) => el('div', { class: 'spec', title: value }, el('span', { text: label }), el('b', { text: value }));
+    $('specs').replaceChildren(
+      spec('System', `${hw.osName} · ${hw.arch}`),
+      spec(hw.unifiedMemory ? 'Unified memory' : 'Memory', gib(hw.totalMemBytes)),
+      spec('Graphics', gpuText),
+      spec('Free disk', hw.freeDiskBytes == null ? 'Unknown' : gb(hw.freeDiskBytes)));
+    $('spec-summary').textContent = `${advice.summary} Models up to about ${advice.budgetGB} GB run well on it.`;
+    $('advice-warning').hidden = !advice.warning;
+    $('advice-warning').textContent = advice.warning || '';
+    $('models').replaceChildren(...advice.suggestions.map((m) => modelCard(m, hw, ollamaInstalled)));
+    $('too-big').hidden = !advice.tooBig.length;
+    $('too-big').textContent = advice.tooBig.length ? `Too big for this computer: ${advice.tooBig.join(', ')}.` : '';
+  }
+
+  async function loadAdvice() {
+    adviceData = await api.advice().catch(() => null);
+    if (!adviceData) return;
+    pulling = await api.pullStatus().catch(() => null);
+    render();
+    if (pulling?.status === 'pulling') pollPull();
+  }
+  let pollTimer = null;
+  function pollPull() {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      pulling = await api.pullStatus().catch(() => pulling);
+      render();
+      if (pulling?.status === 'pulling') pollPull();
+    }, 800);
+  }
+
   async function refresh() {
     const s = await api.status().catch(() => null);
     if (!s) return;
@@ -77,6 +260,8 @@
     $('model').classList.toggle('done', Boolean(s.model));
     $('model-status').textContent = s.model ? `Using ${s.model}${s.modelSource ? ` (${s.modelSource})` : ''}. ${s.modelCount > 1 ? `${s.modelCount} models found in all.` : ''}` : 'No model found yet.';
     $('model-help').hidden = Boolean(s.model);
+    $('main').classList.toggle('wide', !s.model);
+    if (!s.model && !adviceShown) { adviceShown = true; loadAdvice(); }
     $('ext').classList.toggle('done', s.extensionConnected);
     $('ext-status').textContent = s.extensionConnected ? 'Connected.' : 'Waiting for the extension to connect…';
   }
