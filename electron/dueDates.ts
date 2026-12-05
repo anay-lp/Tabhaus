@@ -28,6 +28,18 @@ export function parseWindow(prompt: string, now = new Date()): { from: Date; to:
   if (/\bnext week\b/.test(p)) return { from: addDays(monday, 7), to: endOfDay(addDays(monday, 13)), label: 'next week' };
   if (/\bthis month\b/.test(p)) return { from: today, to: endOfDay(new Date(now.getFullYear(), now.getMonth() + 1, 0)), label: 'this month' };
   if (/\bthis week\b/.test(p)) return { from: monday, to: endOfDay(addDays(monday, 6)), label: 'this week' };
+  if (/\b(overdue|past due|late|missing|missed)\b/.test(p)) return { from: addDays(today, -120), to: now, label: 'and overdue' };
+  if (/\b(this )?weekend\b/.test(p)) {
+    const sat = addDays(monday, 5);
+    return { from: today > sat ? today : sat, to: endOfDay(addDays(monday, 6)), label: 'this weekend' };
+  }
+  const by = p.match(/\b(?:before|by|until|through|thru)\s+(?:this\s+|next\s+)?(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b/);
+  if (by) {
+    const ahead = (WEEKDAYS.indexOf(by[1]) - today.getDay() + 7) % 7 || 7;
+    const end = addDays(today, /\bbefore\b/.test(by[0]) ? ahead - 1 : ahead);
+    const day = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][WEEKDAYS.indexOf(by[1])];
+    return { from: today, to: endOfDay(end), label: `${/\bbefore\b/.test(by[0]) ? 'before' : 'by'} ${day}` };
+  }
   return { from: today, to: endOfDay(addDays(today, 14)), label: 'in the next two weeks' };
 }
 

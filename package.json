@@ -14,7 +14,8 @@
     "test:live": "node --test --test-concurrency=1 --test-timeout=600000 tests/e2e/live.test.mjs",
     "build:extension": "vite build -c vite.panel.config.ts",
     "test:extension": "node --test --test-timeout=180000 tests/e2e/extension.test.mjs",
-    "dist": "npm run build && electron-builder --publish never"
+    "dist": "npm run build && electron-builder --publish never",
+    "test:eval": "node --test --test-concurrency=1 --test-timeout=600000 tests/eval/hardTasks.eval.mjs"
   },
   "dependencies": {
     "node-llama-cpp": "^3.22.3",

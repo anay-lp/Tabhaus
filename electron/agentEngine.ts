@@ -76,14 +76,20 @@ export function isJobWorkflowIntent(prompt: string): boolean {
   );
 }
 
+/** Writing a new message to someone. Reading, searching or tidying the inbox is site work for the browser agent. */
 export function isEmailWorkflowIntent(prompt: string): boolean {
   const lower = prompt.toLowerCase();
-  return (
-    /\b(send\s+(?:an?\s+)?email|email\s+[a-z0-9._%+-]+@|compose\s+(?:an?\s+)?email|draft\s+(?:an?\s+)?email|write\s+(?:an?\s+)?email|mail\s+[a-z0-9._%+-]+@)\b/i.test(
-      lower
-    ) ||
-    (/\b(email|gmail|outlook)\b/i.test(lower) && /\b(send|write|compose|to)\b/i.test(lower))
-  );
+  const address = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/;
+  const compose =
+    /\b(?:send|compose|draft|write)\s+(?:me\s+|him\s+|her\s+|them\s+)?(?:an?\s+|the\s+|my\s+)?(?:short\s+|quick\s+|polite\s+|follow-?up\s+|thank[- ]you\s+)?e-?mail\b/.test(lower) ||
+    new RegExp(`\\b(?:e-?mail|mail|send)\\b[^.?!]*${address.source}`).test(lower) ||
+    /\be-?mail\s+(?:it|this|that|them|these|those|the\s+[\w-]+|a\s+[\w-]+|my\s+[\w-]+|him|her|me|everyone)\b[^.?!]*\bto\b/.test(lower) ||
+    /^(?:please\s+|can you\s+|could you\s+)*e-?mail\s+(?!from\b|in\b|inbox\b|address\b|list\b|me\s+(?:when|if)\b)[\w@.-]+/.test(lower.trim());
+  if (compose) return true;
+  const reading =
+    /\b(?:check|read|search|find|look (?:through|in|at)|go through|scan|sort|clean ?up|organi[sz]e|archive|label|unsubscribe|summari[sz]e|reply to|answer)\b[^.?!]*\b(?:e-?mails?|inbox|gmail|outlook|messages)\b/.test(lower) ||
+    /\b(?:in|from|through) my (?:e-?mail|inbox|gmail|outlook)\b/.test(lower);
+  return !reading && /\b(email|gmail|outlook)\b/.test(lower) && /\b(send|write|compose)\b/.test(lower);
 }
 
 export function isGameWorkflowIntent(prompt: string): boolean {

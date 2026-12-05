@@ -141,6 +141,26 @@ test('embedded model: asks sensible questions first', async () => {
   }
 });
 
+test('hard task: keeps to every limit and does not act when asked only to find', async () => {
+  await a.open(`${site.url}/store`);
+  site.state.orders = 0;
+  await a.ask('find the cheapest cable on this page that has at least 4 stars and tell me its price. do not buy anything');
+  const r = await a.done(300000);
+  console.log(r.log.join('\n'), r.output);
+  assert.equal(r.status, 'completed', r.output);
+  assert.match(r.output, /Cable Pro/);
+  assert.match(r.output, /8\.49/);
+  assert.equal(site.state.orders, 0, 'nothing was bought');
+});
+
+test('hard task: a vague follow-up with nothing to go on is asked about, not guessed', async () => {
+  await a.win.evaluate(() => window.agentBrowser.navigate('agent://home'));
+  await a.ask('do the thing we talked about yesterday');
+  const r = await a.done(120000);
+  console.log(r.output);
+  assert.match(r.output, /\?|not sure/i);
+});
+
 test('drives a multi-step site task in the right order', async () => {
   await a.open(`${site.url}/shop`);
   site.state.orders = 0;
