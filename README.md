@@ -23,7 +23,8 @@ Get the latest installer from [Releases](https://github.com/anay-lp/tabhaus/rele
 
 Open it and a setup window walks you through the two steps: a model, and adding the extension to Edge or Chrome.
 
-- **Models are found for you.** Tabhaus uses models you already have in Ollama, LM Studio, Jan, GPT4All, the Hugging Face cache or Downloads, and starts Ollama when needed. No model yet? Install [Ollama](https://ollama.com/download), or drop a `.gguf` file into the models folder the setup window opens.
+- **Models are found for you.** Tabhaus uses models you already have in Ollama, LM Studio, Jan, GPT4All, the Hugging Face cache or Downloads, and starts Ollama when needed.
+- **No model yet? It suggests one that fits.** The setup window checks your computer's memory, graphics card, system and free disk space, then recommends up to three models that will run well on it, best first. Each comes with step-by-step instructions: the `ollama pull` command to copy (or a **Download now** button once Ollama is installed), or a direct link to the `.gguf` file on Hugging Face. Downloaded models are picked up by themselves. In the full app window the same list is under **Settings > AI & Models > Suggest models for this computer**.
 - **The builds are not code-signed yet.** Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. On a Mac, if it says Tabhaus can't be opened, go to **System Settings > Privacy & Security** and click **Open Anyway**. The AppImage needs FUSE (`sudo apt install libfuse2` on Ubuntu 22.04 and later); the .deb does not.
 
 To build from source instead, follow the steps below.
@@ -38,7 +39,7 @@ To build from source instead, follow the steps below.
 
 **Does anything leave my computer?** Only the requests to the websites you ask it to visit, and to a cloud model if you choose to configure one.
 
-**Which model should I use?** Gemma 4 26B (`gemma4:26b-a4b-it-qat` in Ollama) plans well on a Mac or PC with 24 GB of memory or more. Smaller models handle short tasks but stall on long ones. Please share what works for you in a model report issue.
+**Which model should I use?** Gemma 4 26B (`gemma4:26b-a4b-it-qat` in Ollama) plans well on a Mac or PC with 24 GB of memory or more. Smaller models handle short tasks but stall on long ones. If you have no model yet, the setup window suggests ones that fit your computer, and the table in [Start a model](#1-start-a-model) lists them all. Please share what works for you in a model report issue.
 
 **Can a web page take over the agent (prompt injection)?** Page text is treated as data, and instructions aimed at the agent are removed before the model sees them. Actions that send, submit, buy or delete still need your approval. This reduces the risk; no defence against prompt injection is complete.
 
@@ -84,7 +85,21 @@ Then pull the model (a download of many gigabytes):
 ollama pull gemma4:26b-a4b-it-qat
 ```
 
-Tabhaus starts `ollama serve` itself if it is installed and not already running. For less memory, try `gemma4:12b-it-qat` or `qwen3:8b`.
+Tabhaus starts `ollama serve` itself if it is installed and not already running. Not sure what fits? The setup window recommends models for your computer (see below), or use this table. "Memory" means unified memory on Apple silicon, video memory on a PC with a graphics card, and RAM otherwise.
+
+| Memory | Model | Ollama | GGUF file |
+|---|---|---|---|
+| 24 GB+ (default) | Gemma 4 26B | `ollama pull gemma4:26b-a4b-it-qat` | [gemma-4-26B-A4B-it-Q4_0.gguf](https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF) (14.6 GB) |
+| 32 GB+ | Gemma 4 31B | `ollama pull gemma4:31b-it-qat` | [gemma-4-31B-it-Q4_0.gguf](https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF) (18 GB) |
+| 32 GB+ | Qwen 3.5 27B | `ollama pull qwen3.5:27b-q4_K_M` | [Qwen3.5-27B-Q4_K_M.gguf](https://huggingface.co/unsloth/Qwen3.5-27B-GGUF) (16.7 GB) |
+| 12–16 GB | Gemma 4 12B | `ollama pull gemma4:12b-it-qat` | [gemma-4-12B-it-Q4_0.gguf](https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF) (7.2 GB) |
+| 10–16 GB | Qwen 3.5 9B | `ollama pull qwen3.5:9b-q4_K_M` | [Qwen3.5-9B-Q4_K_M.gguf](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (5.7 GB) |
+| 8–12 GB | Gemma 4 E4B | `ollama pull gemma4:e4b-it-qat` | [gemma-4-E4B-it-Q4_0.gguf](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF) (4.6 GB) |
+| 8 GB or less | Gemma 4 E2B | `ollama pull gemma4:e2b-it-qat` | [gemma-4-E2B-it-Q4_0.gguf](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF) (2.8 GB) |
+
+Gemma 4 26B is a mixture-of-experts model (only 4B parameters work at a time), so it stays quick even when it does not fit entirely on a graphics card. On a PC with an 8 GB card and 32 GB of RAM it is still the best pick.
+
+**How the recommendation works:** a model fits when its download plus about 1–1.5 GB for the conversation fits in roughly 75% of unified memory (Apple silicon), 95% of video memory (NVIDIA or AMD card with 4 GB or more), or 70% of RAM (no usable graphics card; Intel Macs count here, because Ollama runs on the CPU there). Tabhaus picks the strongest model that fits without being slow, and warns when free disk space is short. Graphics cards are read with `nvidia-smi`, the Windows registry, `/sys/class/drm` on Linux, and `system_profiler` on Intel Macs; nothing is sent anywhere. The list lives in `electron/modelAdvisor.ts`.
 
 **llama.cpp**
 
@@ -94,7 +109,7 @@ llama-server -m /path/to/model.gguf --port 8080 --jinja -c 16384
 
 **LM Studio**: load a model and start its local server (port 1234).
 
-**Embedded (no server):** drop a `.gguf` file in `models/` and set the base URL to `local://embedded`.
+**Embedded (no server):** drop a `.gguf` file in `models/` (or the models folder the setup window opens, or Downloads) and Tabhaus runs it with its built-in engine. To choose one by hand, set the base URL to `local://embedded`.
 
 ### 2. Install and build
 
@@ -182,6 +197,7 @@ Code identifiers still use the project's old name (`agent-browser`, `window.agen
 | `electron/orchestrator.ts` | Splits a task into steps and runs sub-agents |
 | `electron/browserLoop.ts` | The see-think-act loop on a page |
 | `electron/modelRouter.ts` | OpenAI-compatible client, per-role model routing, JSON output |
+| `electron/modelDiscovery.ts`, `modelAdvisor.ts` | Finds models already on the computer; detects the hardware and suggests models that fit |
 | `electron/actionGate.ts`, `preflight.ts` | Approvals and up-front questions |
 | `electron/chromeAgent.ts`, `chromeTab.ts` | Service side of the extension bridge |
 | `electron/toolSandbox.ts` | Sandboxed script runner |

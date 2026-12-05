@@ -8,4 +8,10 @@ contextBridge.exposeInMainWorld('ingleSetup', {
   openModelsFolder: () => ipcRenderer.invoke('setup:open-models-folder'),
   getOllama: () => ipcRenderer.invoke('setup:get-ollama'),
   openApp: () => ipcRenderer.invoke('setup:open-app'),
+  advice: () => ipcRenderer.invoke('setup:advice'),
+  openLink: (url: string) => ipcRenderer.invoke('setup:open-link', url),
+  copyText: (text: string) => ipcRenderer.invoke('setup:copy-text', text),
+  pull: (tag: string) => ipcRenderer.invoke('setup:pull', tag),
+  pullStatus: () => ipcRenderer.invoke('setup:pull-status'),
+  cancelPull: () => ipcRenderer.invoke('setup:cancel-pull'),
 });

@@ -219,6 +219,7 @@ const api = {
   listMcpTools: () => ipcRenderer.invoke('mcp:list-tools'),
   getModelStatus: () => ipcRenderer.invoke('models:status'),
   openModelsFolder: () => ipcRenderer.invoke('models:open-folder'),
+  suggestModels: () => ipcRenderer.invoke('models:suggest'),
   onAssistantFeed: (cb: (item: unknown) => void) => {
     const listener = (_: unknown, item: unknown) => cb(item);
     ipcRenderer.on('assistant:feed', listener);

@@ -37,7 +37,8 @@ export async function ensureDropFolder(userData: string): Promise<string> {
     .writeFile(
       readme,
       'Drop a .gguf model file into this folder and Tabhaus will use it automatically.\n\n' +
-        'You can download GGUF models from huggingface.co (search for "GGUF"). A 4-bit model of 4 to 12 billion\n' +
+        'Not sure which model? The Tabhaus setup window suggests models that fit this computer, with download links.\n' +
+        'You can also download GGUF models from huggingface.co (search for "GGUF"). A 4-bit model of 4 to 12 billion\n' +
         'parameters is a good start for most computers. If you use Ollama or LM Studio, you do not need this folder:\n' +
         'Tabhaus finds their models by itself.\n',
       { flag: 'wx' }

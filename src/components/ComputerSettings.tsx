@@ -352,9 +352,19 @@ export const ModelRolesPanel: React.FC<{ isLight: boolean; roles: Record<string,
       <p className={`text-xs ${muted}`}>Automatic picks the best model found on this computer (Ollama, llama-server, LM Studio, or a GGUF file).</p>
       <div className={`flex flex-wrap items-center gap-3 text-xs ${isLight ? 'text-slate-700' : 'text-zinc-300'}`} data-testid="model-discovery">
         <span>
-          {found ? `${found} model${found === 1 ? '' : 's'} found on this computer.` : 'No models found yet. Install Ollama, or drop a .gguf file into the models folder.'}
+          {found ? `${found} model${found === 1 ? '' : 's'} found on this computer.` : 'No models found yet.'}
           {activeName && <> Using <b>{activeName}</b>.</>}
         </span>
+        {!found && (
+          <button
+            type="button"
+            data-testid="suggest-models"
+            onClick={() => void window.agentBrowser.suggestModels()}
+            className={`rounded-lg border px-2.5 py-1 font-semibold ${isLight ? 'border-slate-300 bg-white hover:bg-slate-100' : 'border-zinc-700 bg-zinc-800 hover:bg-zinc-700'}`}
+          >
+            Suggest models for this computer
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void window.agentBrowser.openModelsFolder()}
