@@ -12,14 +12,16 @@ Ask it to do things on the web ("find the cheapest flight to Denver next Friday"
 
 ## Download
 
-Get the latest installer from [Releases](https://github.com/anay-lp/tabhaus/releases/latest):
+Click the installer for your computer. Each link downloads the newest release.
 
-| Computer | File |
+| Computer | Download |
 |---|---|
-| Windows 10/11 | `Tabhaus-Setup-<version>.exe` |
-| Mac with Apple silicon | `Tabhaus-<version>-mac-arm64.dmg` |
-| Intel Mac | `Tabhaus-<version>-mac-x64.dmg` |
-| Linux | `Tabhaus-<version>-linux-x86_64.AppImage` or `Tabhaus-<version>-linux-amd64.deb` |
+| Windows 10/11 | [Tabhaus-Setup.exe](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-Setup.exe) |
+| Mac with Apple silicon (M1 and later) | [Tabhaus-mac-arm64.dmg](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-mac-arm64.dmg) |
+| Intel Mac | [Tabhaus-mac-x64.dmg](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-mac-x64.dmg) |
+| Linux | [Tabhaus-linux-x86_64.AppImage](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-linux-x86_64.AppImage) or [Tabhaus-linux-amd64.deb](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-linux-amd64.deb) (Debian, Ubuntu) |
+
+Older versions and release notes are on the [Releases](https://github.com/anay-lp/Tabhaus/releases) page.
 
 Open it and a setup window walks you through the two steps: a model, and adding the extension to Edge or Chrome.
 
