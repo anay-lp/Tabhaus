@@ -176,11 +176,11 @@ export function needsContext(goal: string): boolean {
 export function clarifyingQuestion(goal: string): string {
   const g = goal.trim().replace(/[.!?]+$/, '');
   const what = /\b(?:buy|order|book|cheapest|one)\b/i.test(g)
-    ? 'which item or listing you mean (a link, or open the page first)'
+    ? 'which item or listing you mean (paste a link, or open the page first)'
     : /\b(?:talked|spoke|discussed|said|mentioned|agreed)\b/i.test(g)
-      ? 'what that task was. I only remember this chat and what is saved in memory, and neither mentions it'
-      : 'what “it” is: open the page or attach the file, or paste the text';
-  return `I am not sure what “${g}” refers to, and I would rather ask than guess. Tell me ${what}, and I will start right away.`;
+      ? 'what that task was (I only remember this chat and what is saved in memory, and neither mentions it)'
+      : 'what “it” is (open the page, attach the file, or paste the text)';
+  return `I am not sure what “${g}” refers to, and I would rather ask than guess. Could you tell me ${what}?`;
 }
 
 /** "The cheapest one", "the second one": picked straight from the numbered list in the last reply, when there is one. */
