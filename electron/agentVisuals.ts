@@ -234,7 +234,7 @@ export const AGENT_INPAGE_SCRIPT = `
     h('div', { class: 'agent-hud-dot' }),
     h('div', { class: 'agent-hud-brand' }, [
       svg('14', '', [{ d: 'M13 2L3 14h9l-1 8 10-12h-9l1-8z', fill: 'none', stroke: '#93c5fd', 'stroke-width': '2.5', 'stroke-linejoin': 'round' }]),
-      h('span', { text: 'AI Copilot' }),
+      h('span', { text: 'Tabhaus' }),
     ]),
     action, badge, plan,
   ]);

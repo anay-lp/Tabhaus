@@ -6,6 +6,10 @@ A private AI agent that lives in your browser's side panel and does its thinking
 
 Ask it to do things on the web ("find the cheapest flight to Denver next Friday", "summarize this thread", "what's due this week on my course site") and it plans, opens pages, reads, clicks and types in a background tab while you watch. Anything that sends, submits, buys or deletes stops and asks you first.
 
+![Tabhaus reading a Hacker News thread with Gemma 4 26B on a MacBook (2x speed)](assets/demo.gif)
+
+*Gemma 4 26B via Ollama on a 24 GB MacBook, shown at 2x. The whole task took about a minute.*
+
 > *Tabhaus*: your browser tabs, at home on your own machine. The logo is a browser tab shaped like a house, with the cursor your agent drives. (Formerly called Ingle.)
 
 **Status:** early. Runs on macOS, Windows and Linux; macOS is the most tested (see [Limitations](#limitations)).
@@ -87,7 +91,7 @@ Then pull the model (a download of many gigabytes):
 ollama pull gemma4:26b-a4b-it-qat
 ```
 
-Tabhaus starts `ollama serve` itself if it is installed and not already running. Not sure what fits? The setup window recommends models for your computer (see below), or use this table. "Memory" means unified memory on Apple silicon, video memory on a PC with a graphics card, and RAM otherwise.
+Tabhaus starts `ollama serve` itself if it is installed and not already running. It asks Ollama for a 16K-token context on every request, so an Ollama you already run (the Ollama app defaults to 4K, too small for agent steps) works without changing its settings. Not sure what fits? The setup window recommends models for your computer (see below), or use this table. "Memory" means unified memory on Apple silicon, video memory on a PC with a graphics card, and RAM otherwise.
 
 | Memory | Model | Ollama | GGUF file |
 |---|---|---|---|

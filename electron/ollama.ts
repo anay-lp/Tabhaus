@@ -7,9 +7,13 @@ let starting: Promise<boolean> | null = null;
 const alive = () =>
   fetch('http://localhost:11434/api/version', { signal: AbortSignal.timeout(800) }).then((r) => r.ok, () => false);
 
+export const isOllamaUrl = (baseUrl: string) => /^https?:\/\/(localhost|127\.0\.0\.1):11434\b/.test(baseUrl.trim());
+/** The context Tabhaus asks Ollama for, whoever started it. */
+export const OLLAMA_CONTEXT = 16384;
+
 /** Starts Ollama when the app needs it and nobody else is running it. It stops with the app. */
 export function ensureOllama(baseUrl: string): Promise<boolean> {
-  if (!/^https?:\/\/(localhost|127\.0\.0\.1):11434\b/.test(baseUrl)) return Promise.resolve(true);
+  if (!isOllamaUrl(baseUrl)) return Promise.resolve(true);
   starting ??= (async () => {
     if (await alive()) return true;
     const bin = ollamaBinary();
@@ -20,7 +24,7 @@ export function ensureOllama(baseUrl: string): Promise<boolean> {
       env: {
         ...process.env,
         OLLAMA_HOST: '127.0.0.1:11434',
-        OLLAMA_CONTEXT_LENGTH: '16384',
+        OLLAMA_CONTEXT_LENGTH: String(OLLAMA_CONTEXT),
         OLLAMA_FLASH_ATTENTION: '1',
         OLLAMA_KV_CACHE_TYPE: 'q8_0',
         OLLAMA_MAX_LOADED_MODELS: '1', // two large models do not fit in memory together

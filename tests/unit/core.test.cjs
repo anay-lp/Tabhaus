@@ -347,6 +347,21 @@ test('router: model picking, JSON recovery, schema validation, local endpoints',
   for (const no of ['https://api.openai.com/v1', 'http://localhost.evil.com', 'http://1270.evil']) assert.ok(!router.isLocalEndpoint(no), no);
 });
 
+test('router: Ollama gets its own chat API with the full context, schema and images', () => {
+  const o = router.toOllamaChat({
+    model: 'm', temperature: 0.2, max_tokens: 99, reasoning_effort: 'none',
+    response_format: { type: 'json_schema', json_schema: { schema: { type: 'object' } } },
+    messages: [{ role: 'system', content: 's' }, { role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } }] }],
+  });
+  assert.equal(o.options.num_ctx, 16384);
+  assert.equal(o.options.num_predict, 99);
+  assert.equal(o.think, false);
+  assert.deepEqual(o.format, { type: 'object' });
+  assert.deepEqual(o.messages[1], { role: 'user', content: 'look', images: ['QUJD'] });
+  assert.equal(router.toOllamaChat({ model: 'm', messages: [], response_format: { type: 'json_object' } }).format, 'json');
+  assert.equal(router.toOllamaChat({ model: 'm', messages: [] }).format, undefined);
+});
+
 test('router: one all-round model serves every role, so nothing else is loaded beside it', async () => {
   const s = { baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'gemma4:26b-a4b-it-qat' };
   for (const role of ['planner', 'action', 'vision', 'coder']) assert.equal((await router.resolveRole(role, s)).model, s.model);
