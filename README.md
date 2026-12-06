@@ -8,7 +8,7 @@ Ask it to do things on the web ("find the cheapest flight to Denver next Friday"
 
 ![Tabhaus reading a Hacker News thread with Gemma 4 26B on a MacBook (2x speed)](assets/demo.gif)
 
-*Gemma 4 26B via Ollama on a 24 GB MacBook, shown at 2x. The whole task took about a minute.*
+*Gemma 4 26B via Ollama on a 24 GB MacBook, shown at 2x (Tabhaus 0.1.5). The task itself took under a minute.*
 
 > *Tabhaus*: your browser tabs, at home on your own machine. The logo is a browser tab shaped like a house, with the cursor your agent drives. (Formerly called Ingle.)
 
