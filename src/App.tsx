@@ -727,7 +727,7 @@ export function App() {
                 <div
                   key={tab.id}
                   onClick={() => window.agentBrowser.switchTab(tab.id)}
-                  title={isAgentActiveTab ? 'AI Copilot active in this tab' : tab.title}
+                  title={isAgentActiveTab ? 'Tabhaus is working in this tab' : tab.title}
                   className={`titlebar-no-drag group relative flex items-center gap-2 flex-1 max-w-[220px] min-w-[72px] px-3.5 h-8 rounded-t-lg text-xs cursor-pointer transition-all ${
                     isActive ? 'bg-panel text-ink font-medium' : 'text-mute hover:text-ink hover:bg-raise'
                   }`}

@@ -1,4 +1,4 @@
-import { ensureOllama } from './ollama';
+import { ensureOllama, isOllamaUrl, OLLAMA_CONTEXT } from './ollama';
 import { callEmbeddedLocalModel, listEmbeddedModels } from './localModel';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -31,6 +31,31 @@ function buildCompletionsUrl(baseUrl: string): string {
     return cleaned;
   }
   return `${cleaned}/chat/completions`;
+}
+
+/**
+ * The same request for Ollama's own /api/chat. Its OpenAI-style /v1 ignores context size, so an Ollama the user
+ * already runs (its app defaults to 4096 tokens) would refuse agent prompts as too long.
+ */
+export function toOllamaChat(body: Record<string, any>): Record<string, any> {
+  const rf = body.response_format;
+  return {
+    model: body.model,
+    stream: false,
+    keep_alive: '30m',
+    ...(body.reasoning_effort === 'none' ? { think: false } : {}),
+    ...(rf ? { format: rf.type === 'json_schema' ? rf.json_schema.schema : 'json' } : {}),
+    options: { num_ctx: OLLAMA_CONTEXT, temperature: body.temperature, num_predict: body.max_tokens },
+    messages: (body.messages as ChatMessage[]).map((m) =>
+      typeof m.content === 'string'
+        ? m
+        : {
+            role: m.role,
+            content: m.content.filter((p) => p.type === 'text').map((p) => p.text).join('\n'),
+            images: m.content.filter((p) => p.type === 'image_url').map((p) => p.image_url!.url.replace(/^data:[^,]*,/, '')),
+          }
+    ),
+  };
 }
 
 export function extractFirstBalancedJson(str: string): string | null {
@@ -212,7 +237,8 @@ export async function callModelChat(
     throw new Error('Model Base URL and Model ID must be set in Settings.');
   }
 
-  const url = buildCompletionsUrl(config.baseUrl);
+  const ollama = isOllamaUrl(config.baseUrl);
+  const url = ollama ? `${new URL(config.baseUrl.trim()).origin}/api/chat` : buildCompletionsUrl(config.baseUrl);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${config.apiKey?.trim() || 'not-needed'}`,
@@ -240,7 +266,7 @@ export async function callModelChat(
   const timeout = AbortSignal.timeout((options?.timeoutMs ?? 120_000) + (isLocalEndpoint(config.baseUrl) ? 60_000 : 0));
   const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const post = (payload: unknown) =>
-    fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
+    fetch(url, { method: 'POST', headers, body: JSON.stringify(ollama ? toOllamaChat(payload as Record<string, any>) : payload), signal });
 
   await ensureOllama(config.baseUrl);
   let response: Response;
@@ -270,9 +296,10 @@ export async function callModelChat(
 
   const data = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
+    message?: { content?: string };
   };
 
-  const content = data?.choices?.[0]?.message?.content;
+  const content = ollama ? data?.message?.content : data?.choices?.[0]?.message?.content;
   if (!content) {
     throw new Error('Model API returned an empty response.');
   }
