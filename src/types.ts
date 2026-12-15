@@ -288,60 +288,13 @@ export interface SpeedBenchmarkResult {
   rating: string;
 }
 
+/** What the side panel can ask the Tabhaus service for. Each call travels over the extension's connector. */
 export interface AgentBrowserAPI {
-  getTabs: () => Promise<{ tabs: TabInfo[]; activeTabId: string | null }>;
-  createTab: (url?: string) => Promise<TabInfo>;
-  switchTab: (tabId: string) => Promise<void>;
-  closeTab: (tabId: string) => Promise<void>;
-  navigate: (url: string) => Promise<void>;
-  goBack: () => Promise<void>;
-  goForward: () => Promise<void>;
-  reload: () => Promise<void>;
-  setLayout: (bounds: BrowserLayoutBounds) => Promise<void>;
-
-  // Window Controls
-  minimizeWindow: () => Promise<void>;
-  maximizeWindow: () => Promise<void>;
-  closeWindow: () => Promise<void>;
-  toggleFullscreen?: () => Promise<void>;
-  isFullscreen?: () => Promise<boolean>;
-  getFsTopOffset?: () => Promise<number>;
-  reportTopHover?: (hovered: boolean) => Promise<void>;
-  onFsTopOffset?: (cb: (offset: number) => void) => () => void;
-  setWindowTheme?: (theme: string) => Promise<void>;
-  setSearchEngine?: (urlTemplate: string) => Promise<void>;
-
-  // Live Widgets API
-  getNewsHeadlines?: (source?: string, topic?: string) => Promise<Array<{ title: string; url: string; source: string; timeAgo?: string }>>;
-  getSportsScores?: (league?: string) => Promise<any>;
-  getWeatherData?: (city?: string, unit?: string) => Promise<any>;
-  captureWindow?: () => Promise<string | null>;
-  onFullscreenChanged?: (cb: (isFullscreen: boolean) => void) => () => void;
-  isFocused?: () => Promise<boolean>;
-  onFocusChanged?: (cb: (isFocused: boolean) => void) => () => void;
-
-  // History Management
-  getHistory?: () => Promise<HistoryItem[]>;
-  searchHistory?: (query: string) => Promise<HistoryItem[]>;
-  deleteHistoryEntry?: (id: string) => Promise<boolean>;
-  clearHistory?: () => Promise<void>;
-
-  // Extensions
-  getExtensions: () => Promise<BrowserExtension[]>;
-  toggleExtension: (id: string) => Promise<BrowserExtension[]>;
-  loadUnpackedExtension: () => Promise<BrowserExtension | null>;
-  installExtensionPackage?: () => Promise<BrowserExtension | null>;
-  onTabsUpdated: (
-    cb: (payload: { tabs: TabInfo[]; activeTabId: string | null }) => void
-  ) => () => void;
+  createTab: (url?: string) => Promise<unknown>;
 
   getSettings: () => Promise<AgentSettings>;
-  saveSettings: (settings: AgentSettings) => Promise<void>;
-  getUiPresets?: () => Promise<{ theme?: BrowserTheme; homepageConfig?: HomepageConfig } | null>;
-  saveUiPresets?: (presets: { theme: BrowserTheme; homepageConfig: HomepageConfig }) => Promise<void>;
-  testModelEndpoint: (
-    config: ModelConfig
-  ) => Promise<{ ok: boolean; message: string; latencyMs: number }>;
+  saveSettings: (settings: AgentSettings) => Promise<AgentSettings>;
+  testModelEndpoint: (config: ModelConfig) => Promise<{ ok: boolean; message: string; latencyMs: number }>;
   startAgentTask: (
     prompt: string,
     startUrl?: string,
@@ -350,50 +303,29 @@ export interface AgentBrowserAPI {
     chatHistory?: Array<{ role: 'user' | 'assistant'; content: string }>
   ) => Promise<void>;
   stopSubTask: (taskId: string) => Promise<void>;
-  getAgentPlan: () => Promise<TaskPlan | null>;
   steerAgentTask: (instruction: string, taskId?: string) => Promise<void>;
-  pickFile: () => Promise<string | null>;
+  /** Lets the person choose a file; it is copied to the service and its path there is returned. */
+  pickFile: (opts?: { keep?: boolean }) => Promise<string | null>;
   stopAgentTask: () => Promise<void>;
   approveAgentAction: (approved: boolean | ApprovalResponse, id?: string) => Promise<void>;
-  toggleAgentLiveView: (enabled: boolean) => Promise<void>;
-  openInteractiveAgentLogin: (url?: string) => Promise<void>;
   focusAgentWindow?: () => Promise<boolean>;
   getAgentState?: () => Promise<{ unfinished: TaskPlan | null }>;
   resumeAgentTask?: (history?: Array<{ role: string; content: string }>) => Promise<void>;
-  /** Edge panel only: the app keeps the "Do next" list, so it survives closing the panel. */
+  /** The service keeps the "Do next" list, so it survives closing the panel. */
   queueAgentTask?: (text: string, turbo?: boolean) => Promise<number>;
   unqueueAgentTask?: (index: number) => Promise<number>;
   onAgentQueue?: (cb: (queue: string[]) => void) => () => void;
   onAgentRun?: (cb: (text: string) => void) => () => void;
   dismissUnfinished?: (id: string) => Promise<void>;
 
-  // Password & Seamless Browser Migration API
-  getSavedCredentials: () => Promise<SavedCredential[]>;
-  saveCredential: (cred: Omit<SavedCredential, 'id' | 'createdAt'>) => Promise<SavedCredential>;
+  /** Saved logins, without their passwords. */
+  getSavedCredentials: () => Promise<Array<Omit<SavedCredential, 'password'>>>;
+  saveCredential: (cred: Omit<SavedCredential, 'id' | 'createdAt'>) => Promise<Omit<SavedCredential, 'password'>>;
   deleteCredential: (id: string) => Promise<boolean>;
-  findCredentialsForUrl?: (url: string) => Promise<SavedCredential[]>;
-  getAutofillItems?: () => Promise<Array<{ name: string; value: string; count: number }>>;
-  getAvailableBrowserSources: () => Promise<BrowserSourceInfo[]>;
-  importBrowserDataDirect: (options: DirectImportOptions) => Promise<EdgeImportResult>;
-  importBrowserCustomFolder?: (options: DirectImportOptions) => Promise<EdgeImportResult>;
-  importEdgeCsv: (csvContent?: string) => Promise<EdgeImportResult>;
-  importEdgeSampleData: () => Promise<EdgeImportResult>;
-  detectEdgeProfiles: () => Promise<string[]>;
-  autofillActiveTab: (username?: string, password?: string) => Promise<boolean>;
-  onAutofillAvailable?: (
-    cb: (payload: {
-      tabId: string;
-      url: string;
-      count: number;
-      accounts: Array<{ id: string; username: string; name: string }>;
-      hasLoginForm?: boolean;
-    }) => void
-  ) => () => void;
-  runSpeedBenchmark: () => Promise<SpeedBenchmarkResult>;
+  passwordStatus: () => Promise<{ encrypted: boolean; error: string | null }>;
 
   onAgentLog: (cb: (entry: AgentLogEntry) => void) => () => void;
   onAgentStatus: (cb: (status: AgentStatus) => void) => () => void;
-  onAgentFrame: (cb: (dataUrl: string) => void) => () => void;
   onAgentApprovalRequest: (cb: (req: ApprovalRequest | null) => void) => () => void;
 
   // Local computer: memory, schedules, sandbox, MCP and orchestrator
@@ -406,13 +338,15 @@ export interface AgentBrowserAPI {
   cancelScheduledTask: (id: string) => Promise<boolean>;
   toggleScheduledTask: (id: string, enabled: boolean) => Promise<ScheduledTask | null>;
   runScheduledTaskNow: (id: string) => Promise<string>;
+  getScheduledResults: () => Promise<AssistantFeedItem[]>;
   getDeliverables: () => Promise<DeliverableItem[]>;
   readDeliverableFile: (filename: string) => Promise<string>;
   deleteDeliverableFile: (filename: string) => Promise<boolean>;
-  openDeliverable: (filename: string) => Promise<TabInfo>;
+  openDeliverable: (filename: string) => Promise<string>;
   revealDeliverable: (filename: string) => Promise<void>;
   getApprovedFolders: () => Promise<string[]>;
-  addApprovedFolder: () => Promise<string[]>;
+  /** A folder's full path, typed or pasted by the person. */
+  addApprovedFolder: (dir: string) => Promise<string[]>;
   removeApprovedFolder: (dir: string) => Promise<string[]>;
   getSites: () => Promise<Array<{ id: string; url: string }>>;
   addSite: (url: string) => Promise<Array<{ id: string; url: string }>>;
@@ -424,8 +358,11 @@ export interface AgentBrowserAPI {
   listMcpTools: () => Promise<{ tools: Array<{ server: string; name: string; description: string }>; errors: string[] }>;
   getModelStatus: () => Promise<ModelStatus>;
   openModelsFolder: () => Promise<string>;
-  /** Opens the setup window, which suggests models that fit this computer. */
-  suggestModels: () => Promise<void>;
+  /** Opens the setup page in a browser tab; it suggests models that fit this computer. */
+  suggestModels: () => Promise<string>;
+  openSetup: () => Promise<string>;
+  serviceInfo: () => Promise<ServiceInfo>;
+  setAutostart: (on: boolean) => Promise<boolean>;
   getUserProfile: () => Promise<UserProfile>;
   saveUserProfile: (profile: Partial<UserProfile>) => Promise<UserProfile>;
   onAssistantFeed: (cb: (item: AssistantFeedItem) => void) => () => void;
@@ -433,7 +370,18 @@ export interface AgentBrowserAPI {
   onOrchestratorPlan: (cb: (plan: TaskPlan | null) => void) => () => void;
   onDeliverableCreated: (cb: (deliv: DeliverableItem) => void) => () => void;
 
+  /** 'darwin', 'win32' or 'linux', for wording. */
   platform?: string;
+}
+
+export interface ServiceInfo {
+  model: string | null;
+  modelSource?: string;
+  modelCount: number;
+  extensionFolder: string;
+  dataFolder: string;
+  autostart: boolean;
+  version: string;
 }
 
 export interface MemoryItem {

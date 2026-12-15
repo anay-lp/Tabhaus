@@ -1,5 +1,5 @@
-// Chrome native messaging (length-prefixed stdio) <-> the app's private socket (one JSON per line).
-// When the app is not running and the extension asks for it ({ event: 'hello', launch: true }), it is started here.
+// Chrome native messaging (length-prefixed stdio) <-> the Tabhaus service's private socket (one JSON per line).
+// When the service is not running and the extension asks for it ({ event: 'hello', launch: true }), it is started here.
 const net = require('net');
 const path = require('path');
 const fs = require('fs');
@@ -54,25 +54,24 @@ const tryConnect = () =>
   });
 
 /**
- * How to start the app: launch.json beside this file (written by the app, for an installed copy or a
- * checkout), else this checkout. Detached so it outlives this connector.
+ * How to start the service: launch.json beside this file (written by the service, for an installed copy
+ * or a checkout), else this checkout. Detached so it outlives this connector.
  */
 function launchCommand() {
   try {
     const cmd = JSON.parse(fs.readFileSync(path.join(__dirname, 'launch.json'), 'utf8'));
-    if (Array.isArray(cmd) && cmd.length && cmd.every((c) => typeof c === 'string') && fs.existsSync(cmd[0])) return cmd;
+    if (Array.isArray(cmd) && cmd.length > 1 && cmd.every((c) => typeof c === 'string') && fs.existsSync(cmd[0]) && fs.existsSync(cmd[1])) return cmd;
   } catch {}
-  return fs.existsSync(path.join(ROOT, 'dist-electron/main.js')) ? [process.execPath, ROOT, '--headless'] : null;
+  const main = path.join(ROOT, 'dist-service', 'main.js');
+  return fs.existsSync(main) ? [process.execPath, main, '--background'] : null;
 }
 
 function launch() {
   const cmd = launchCommand();
   if (process.env.AGENT_BROWSER_NO_LAUNCH || !cmd) return false;
-  const env = { ...process.env, VITE_DEV_SERVER_URL: 'false' };
-  delete env.ELECTRON_RUN_AS_NODE;
+  const env = { ...process.env };
   delete env.AGENT_BROWSER_SOCKET;
-  // Headless: the extension needs the agent, not the app's own browser window.
-  spawn(cmd[0], cmd.slice(1), { cwd: path.dirname(cmd[0]), env, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  spawn(cmd[0], cmd.slice(1), { cwd: path.dirname(cmd[1]), env, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   return true;
 }
 

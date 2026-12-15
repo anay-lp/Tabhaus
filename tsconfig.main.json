@@ -3,12 +3,12 @@
     "target": "ES2022",
     "module": "CommonJS",
     "moduleResolution": "node",
-    "outDir": "dist-electron",
-    "rootDir": "electron",
+    "outDir": "dist-service",
+    "rootDir": "service",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["electron/**/*"]
+  "include": ["service/**/*"]
 }

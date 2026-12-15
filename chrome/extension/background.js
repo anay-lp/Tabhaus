@@ -1,4 +1,4 @@
-// Thin bridge: the agent lives in the Tabhaus app. The debugger attaches only while a task runs,
+// Thin bridge: the agent lives in the Tabhaus service on this computer. The debugger attaches only while a task runs,
 // and the browser shows its own "started debugging this browser" bar the whole time.
 let port = null;
 let connected = false;
@@ -39,18 +39,29 @@ async function handle(m) {
     return true;
   }
   if (method === 'navigate') return (await chrome.tabs.update(tabId, { url: params.url })).id;
+  // Only for tabs the agent opened itself (a scheduled task's background tab).
+  if (method === 'close') {
+    if (attached.delete(tabId)) await chrome.debugger.detach({ tabId }).catch(() => {});
+    await chrome.tabs.remove(tabId).catch(() => {});
+    return true;
+  }
+  if (method === 'notify') {
+    if (!chrome.notifications) return false;
+    await chrome.notifications.create({ type: 'basic', iconUrl: 'icons/icon-128.png', title: String(params.title).slice(0, 120), message: String(params.body).slice(0, 300), priority: 0 });
+    return true;
+  }
   if (method === 'cdp') return chrome.debugger.sendCommand({ tabId }, params.name, params.args || {});
   throw new Error('Unknown method');
 }
 
-// Panel calls made while the app is starting wait here instead of failing.
+// Panel calls made while the service is starting wait here instead of failing.
 let held = [];
 function setConnected(v) {
   connected = v;
   toPanels({ event: 'connection', connected });
   if (v) for (const h of held.splice(0)) post({ event: 'rpc', rpc: h.m.rpc, method: h.m.method, args: h.m.args });
 }
-/** A person wants the app (opened the panel or sent something): start it if it is not running. */
+/** A person wants Tabhaus (opened the panel or sent something): start the service if it is not running. */
 let launching = 0;
 function wake() {
   // Already starting it: a second start would race the first.
@@ -107,7 +118,7 @@ chrome.runtime.onConnect.addListener((p) => {
     setTimeout(() => {
       if (!held.includes(h)) return;
       held = held.filter((x) => x !== h);
-      p.postMessage({ event: 'reply', id: m.rpc, error: "Tabhaus's local service did not start. Run 'npm start' in your Tabhaus folder, then try again." });
+      p.postMessage({ event: 'reply', id: m.rpc, error: "Tabhaus's local service did not start. Open Tabhaus from your Applications folder or Start menu (or run npm start in your Tabhaus folder), then try again." });
     }, 60_000);
   });
   p.onDisconnect.addListener(() => panels.delete(p));
@@ -156,10 +167,16 @@ chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
   attached.delete(tabId);
   post({ event: 'detached', tabId, reason });
 });
-// Chrome puts an idle extension to sleep; this lets it reach the app again without the panel open.
+// Chrome puts an idle extension to sleep; this lets it reach the service again without the panel open.
 chrome.alarms?.create('reconnect', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener(() => {
   if (!port) connect();
 });
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 connect();
+// A scheduled task's notification: clicking it brings the browser forward, where the panel shows the result.
+chrome.notifications?.onClicked.addListener(async (id) => {
+  chrome.notifications.clear(id);
+  const win = await chrome.windows.getLastFocused().catch(() => null);
+  if (win) chrome.windows.update(win.id, { focused: true }).catch(() => {});
+});

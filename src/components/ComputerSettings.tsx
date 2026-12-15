@@ -29,6 +29,7 @@ export const ComputerSettings: React.FC<{ isLight: boolean }> = ({ isLight }) =>
   const [running, setRunning] = useState<string | null>(null);
   const [files, setFiles] = useState<DeliverableItem[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
+  const [folderInput, setFolderInput] = useState('');
   const [servers, setServers] = useState<McpServerConfig[]>([]);
   const [mcp, setMcp] = useState({ name: '', command: '' });
   const [mcpInfo, setMcpInfo] = useState('');
@@ -201,8 +202,13 @@ export const ComputerSettings: React.FC<{ isLight: boolean }> = ({ isLight }) =>
       </section>
 
       <section className={card} data-testid="files-section">
-        {heading(FolderOpen, 'Files and folders', <button className={primary} onClick={() => attempt('files', async () => setFolders(await api.addApprovedFolder()))}><Plus className="w-3 h-3" />Allow a folder</button>)}
+        {heading(FolderOpen, 'Files and folders')}
         <p className={`text-xs ${muted}`}>Code runs in a private workspace without internet access. It can only reach the folders you allow here.</p>
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (folderInput.trim()) void attempt('files', async () => { setFolders(await api.addApprovedFolder(folderInput.trim())); setFolderInput(''); }); }}>
+          <input aria-label="Folder path" className={`${input} flex-1 min-w-0 font-mono`} placeholder={api.platform === 'win32' ? 'C:\\Users\\you\\Documents\\Project' : '~/Documents/Project'} value={folderInput} onChange={(e) => setFolderInput(e.target.value)} />
+          <button type="submit" className={primary} disabled={!folderInput.trim()}><Plus className="w-3 h-3" />Allow folder</button>
+        </form>
+        <p className={`text-[11px] ${muted}`}>Paste the folder's full path. In Finder, hold Option and right-click the folder, then choose Copy as Pathname; in Explorer, right-click it and choose Copy as path.</p>
         {problem('files')}
         {folders.map((f) => (
           <div key={f} className={row}><span className="flex-1 truncate font-mono">{f}</span><button aria-label={`Remove ${f}`} className={icon} onClick={() => attempt('files', async () => setFolders(await api.removeApprovedFolder(f)))}><Trash2 className="w-3 h-3" /></button></div>
@@ -291,7 +297,7 @@ export const ComputerSettings: React.FC<{ isLight: boolean }> = ({ isLight }) =>
             <div className={`sm:col-span-2 text-[11px] ${muted}`}>Resume
               <div className="flex gap-2 mt-0.5">
                 <button type="button" className={`${input} flex-1 text-left truncate`} onClick={() => attempt('profile', async () => {
-                  const file = await api.pickFile();
+                  const file = await api.pickFile({ keep: true });
                   if (!file) return;
                   setProfile({ ...profile, resumePath: file });
                   const found = await api.readResume(file);
@@ -300,7 +306,7 @@ export const ComputerSettings: React.FC<{ isLight: boolean }> = ({ isLight }) =>
                     const blanks = Object.fromEntries(Object.entries(found).filter(([k, v]) => v && !cur[k as keyof UserProfile]));
                     return { ...cur, ...blanks, resumePath: file };
                   });
-                })}>{profile.resumePath ? profile.resumePath.split('/').pop() : 'Choose a file; blank details are filled in from it'}</button>
+                })}>{profile.resumePath ? profile.resumePath.split(/[\\/]/).pop()?.replace(/^\d{13}-/, '') : 'Choose a file; blank details are filled in from it'}</button>
                 {profile.resumePath && <button type="button" className={icon} aria-label="Remove resume" onClick={() => setProfile({ ...profile, resumePath: '' })}><Trash2 className="w-3 h-3" /></button>}
               </div>
             </div>

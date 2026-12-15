@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { execFileSync } = require('node:child_process');
-const D = path.resolve(__dirname, '../../dist-electron');
+const D = path.resolve(__dirname, '../../dist-service');
 const load = (m) => require(path.join(D, m));
 // .native expands Windows short names (RUNNER~1) the way the app's own path checks do.
 const tmp = () => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ab-unit-')));
@@ -413,7 +413,7 @@ test('intents and helpers', () => {
 });
 
 test('autofill: credentials stay on their own site', () => {
-  const { credentialsFor } = load('autofill.js');
+  const { credentialsFor } = load('logins.js');
   const c = (url, username = 'u') => ({ id: url, name: '', url, username, password: 'p', createdAt: '' });
   const all = [c('https://www.espn.com/login'), c('https://login.yahoo.com'), c('https://x.com'), c('https://co.uk'), c('http://netflix.com')];
   const on = (u) => credentialsFor(u, all).map((x) => x.id);
@@ -422,15 +422,6 @@ test('autofill: credentials stay on their own site', () => {
   assert.deepEqual(on('https://login.yahoo.com/'), ['https://login.yahoo.com']);
   assert.deepEqual(on('https://netflix.com/'), ['http://netflix.com']);
   for (const no of ['http://www.espn.com/', 'https://espn.com.evil.io/', 'https://notx.com/', 'https://bank.co.uk/', 'about:blank']) assert.deepEqual(on(no), [], no);
-});
-
-test('google refusal: finds the site, never copies Google cookies for it', () => {
-  const g = load('chromeSignIn.js');
-  assert.equal(g.siteBehindGoogle('https://accounts.google.com/v3/signin/rejected?redirect_uri=https%3A%2F%2Flogin.yahoo.com%2Fcb'), 'https://login.yahoo.com');
-  assert.equal(g.siteBehindGoogle('https://accounts.google.com/v3/signin/rejected?continue=https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%3Fredirect_uri%3Dhttps%253A%252F%252Fapi.login.yahoo.com%252Fx'), 'https://api.login.yahoo.com');
-  assert.equal(g.siteDomain('login.shop.co.uk'), 'shop.co.uk');
-  assert.ok(g.cookieBelongs('.yahoo.com', 'yahoo.com') && g.cookieBelongs('finance.yahoo.com', 'yahoo.com'));
-  assert.ok(!g.cookieBelongs('.google.com', 'yahoo.com') && !g.cookieBelongs('.notyahoo.com', 'yahoo.com'));
 });
 
 test('any prompt: account work is never mistaken for a web search or a page to open', () => {
@@ -492,7 +483,7 @@ test('resume text is read with built-in macOS tools', { skip: !mac }, async () =
 
 test('no personal data is compiled into the app', () => {
   const root = path.resolve(__dirname, '../..');
-  const src = ['electron', 'src', 'src/components'].flatMap((d) => fs.readdirSync(path.join(root, d)).filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(path.join(root, d, f), 'utf8'))).join('\n');
+  const src = ['service', 'src', 'src/components'].flatMap((d) => fs.readdirSync(path.join(root, d)).filter((f) => /\.tsx?$/.test(f)).map((f) => fs.readFileSync(path.join(root, d, f), 'utf8'))).join('\n');
   assert.doesNotMatch(src, /\/Users\/[a-z]|@gmail\.com'|'\d{10}'/);
 });
 
@@ -592,6 +583,8 @@ test('edge bridge: a call that is never answered times out, dialogs reach the ta
   const server = bridge.listen(sock);
   await new Promise((r) => server.once('listening', r));
   const client = net.connect(sock);
+  // The connector's first message (the extension's hello) makes the connection the extension's.
+  client.write(JSON.stringify({ event: 'hello' }) + '\n');
   await new Promise((r) => client.once('data', r)); // "ready"
   await assert.rejects(bridge.call('cdp', 1, { name: 'Runtime.evaluate' }, 150), /did not answer/);
   const tab = new ChromeTab(bridge, 7);
@@ -600,6 +593,13 @@ test('edge bridge: a call that is never answered times out, dialogs reach the ta
   await until(() => tab.takeDialog(), 'dialog').then((d) => assert.match(d, /\(confirm\) "Submit now\?" and it was cancelled/));
   assert.equal(tab.takeDialog(), null);
   tab.dispose();
+  // A second copy of Tabhaus asking over the same socket gets an answer and never takes over the extension's connection.
+  bridge.onControl = (cmd) => (cmd === 'ping' ? 'pong' : null);
+  const probe = net.connect(sock);
+  probe.write(JSON.stringify({ control: 'ping' }) + '\n');
+  const answer = await new Promise((r) => probe.once('data', (d) => r(JSON.parse(String(d)))));
+  assert.deepEqual(answer, { control: 'ping', result: 'pong' });
+  assert.ok(bridge.connected, 'the extension is still connected');
   client.destroy();
   server.close();
 });
@@ -635,4 +635,75 @@ test('edge connector: relays both ways, and never starts the app unless asked', 
   await until(() => got.join('').includes('"launch":true'), 'hello relayed');
   p.kill();
   server.close();
+});
+
+test('screenshots: crop, resize, JPEG and raw pixels without a browser engine', () => {
+  const { PNG } = require('pngjs');
+  const { PageImage } = load('pageImage.js');
+  const png = new PNG({ width: 40, height: 20 });
+  for (let y = 0; y < 20; y++) for (let x = 0; x < 40; x++) {
+    const i = (y * 40 + x) * 4;
+    // Left half red, right half blue.
+    png.data[i] = x < 20 ? 255 : 0; png.data[i + 1] = 0; png.data[i + 2] = x < 20 ? 0 : 255; png.data[i + 3] = 255;
+  }
+  const img = PageImage.fromPng(PNG.sync.write(png));
+  assert.deepEqual(img.getSize(), { width: 40, height: 20 });
+  assert.deepEqual(img.resize({ width: 10 }).getSize(), { width: 10, height: 5 });
+  const right = img.crop({ x: 20, y: 0, width: 20, height: 20 });
+  assert.deepEqual([...right.toBitmap().subarray(0, 4)], [0, 0, 255, 255]);
+  assert.equal(img.resize({ width: 96, height: 72 }).toBitmap().length, 96 * 72 * 4);
+  const jpg = img.toJPEG(70);
+  assert.equal(jpg.subarray(0, 2).toString('hex'), 'ffd8');
+  assert.deepEqual(PageImage.fromJpeg(jpg).getSize(), { width: 40, height: 20 });
+  assert.match(img.toDataURL(), /^data:image\/png;base64,/);
+  assert.ok(PageImage.empty().isEmpty());
+});
+
+test('passwords: what Electron 0.1.x saved still opens; new files use a key from the OS store', () => {
+  const s = load('secretStore.js');
+  const crypto = require('node:crypto');
+  // Written by Electron 45 safeStorage on Linux (no keyring): the fixed "peanuts" key, AES-128-CBC, "v10".
+  const electron = 'djEwLHaBFjwMDZ7bBIRAOzTYcTWgzeIdTXEG2WIt00eB24Wg2PfwxSBRAJz/76a2LXIZn2nFbc1bTsHPALXTfvugXTQwRgBiJv7PHtPFuKlz2phWDzu+T0obczAOlxor0rO2CU20XR33VNkITHPDdP5c712uWK5U3FrW06OnXIaLRmc=';
+  const peanuts = crypto.pbkdf2Sync('peanuts', 'saltysalt', 1, 16, 'sha1');
+  assert.match(s.decryptCbc(Buffer.from(electron, 'base64'), peanuts), /"username":"riley","password":"p@ss w0rd"/);
+  // Windows: a Local State key, AES-256-GCM with the nonce after "v10" and the tag at the end.
+  const key = crypto.randomBytes(32);
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const body = Buffer.concat([c.update('[{"a":1}]'), c.final()]);
+  assert.equal(s.decryptGcm(Buffer.concat([Buffer.from('v10'), iv, body, c.getAuthTag()]), key), '[{"a":1}]');
+  // The current format: AES-256-GCM, tamper-evident.
+  const sealed = JSON.parse(s.sealWithKey(key, 'secret text'));
+  assert.equal(sealed.format, 'tabhaus-oskey-v1');
+  assert.ok(!JSON.stringify(sealed).includes('secret'));
+  assert.equal(s.openWithKey(key, sealed), 'secret text');
+  assert.throws(() => s.openWithKey(key, { ...sealed, data: Buffer.from('x').toString('base64') }));
+});
+
+test('passwords: an old file is migrated once, a locked one is never overwritten', () => {
+  const dir = tmp();
+  const legacy = { format: 'tabhaus-safestorage-v1', data: 'djEwLHaBFjwMDZ7bBIRAOzTYcTWgzeIdTXEG2WIt00eB24Wg2PfwxSBRAJz/76a2LXIZn2nFbc1bTsHPALXTfvugXTQwRgBiJv7PHtPFuKlz2phWDzu+T0obczAOlxor0rO2CU20XR33VNkITHPDdP5c712uWK5U3FrW06OnXIaLRmc=' };
+  const file = path.join(dir, 'agent-passwords.json');
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const run = (code, keystore = 'file') =>
+    execFileSync(process.execPath, ['-e', `const { PasswordManager } = require(${JSON.stringify(path.join(D, 'passwordManager.js'))}); (async () => { const pm = new PasswordManager(); ${code} })().catch((e) => { console.log('ERR ' + e.message); });`], {
+      env: { ...process.env, AGENT_BROWSER_USER_DATA: dir, TABHAUS_KEYSTORE: keystore },
+      encoding: 'utf8',
+    }).trim();
+  assert.equal(run('console.log((await pm.getCredentials()).map((c) => c.username + ":" + c.password).join())'), 'riley:p@ss w0rd');
+  const now = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(now.format, 'tabhaus-oskey-v1', 'rewritten in the current format');
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('riley'), 'encrypted at rest');
+  assert.ok(fs.existsSync(`${file}.before-0.2.bak`), 'the old encrypted file is kept beside it');
+  assert.equal(run('await pm.addCredential({ name: "b", url: "https://b.example", username: "sam", password: "pw" }); console.log((await pm.getCredentials()).length)'), '2');
+  // Without the key (a keyring that is locked or gone) the file is left exactly as it was.
+  const before = fs.readFileSync(file, 'utf8');
+  assert.match(run('console.log((await pm.getCredentials()).length)', 'none'), /^ERR Saved passwords are locked/);
+  assert.match(run('await pm.addCredential({ name: "c", url: "https://c.example", username: "x", password: "y" })', 'none'), /^ERR/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  // A plain file from the first versions is encrypted on first read, and no plain copy is left behind.
+  const dir2 = tmp();
+  fs.writeFileSync(path.join(dir2, 'agent-passwords.json'), JSON.stringify([{ id: '1', name: 'a', url: 'https://a.example', username: 'u', password: 'plainpw', createdAt: '' }]));
+  execFileSync(process.execPath, ['-e', `const { PasswordManager } = require(${JSON.stringify(path.join(D, 'passwordManager.js'))}); new PasswordManager().getCredentials();`], { env: { ...process.env, AGENT_BROWSER_USER_DATA: dir2, TABHAUS_KEYSTORE: 'file' } });
+  assert.ok(!fs.readdirSync(dir2).some((f) => fs.readFileSync(path.join(dir2, f), 'utf8').includes('plainpw')));
 });

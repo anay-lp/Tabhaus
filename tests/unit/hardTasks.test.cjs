@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const D = path.resolve(__dirname, '../../dist-electron');
+const D = path.resolve(__dirname, '../../dist-service');
 const load = (m) => require(path.join(D, m));
 
 const orch = load('orchestrator.js');
