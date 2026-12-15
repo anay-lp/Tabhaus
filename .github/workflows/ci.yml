@@ -19,10 +19,24 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Install bubblewrap (script sandbox on Linux)
+      - name: Install bubblewrap (script sandbox on Linux) and a virtual display for the end-to-end tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap xvfb
       - run: npm ci
+      - name: Audit the dependencies that ship in the app
+        if: runner.os == 'Linux'
+        # Critical only: tar 7 (under node-llama-cpp's cmake-js) still has high advisories, and tar 8,
+        # the only fixed line, breaks cmake-js's extraction. Dependabot opens the upgrade when one exists.
+        run: npm audit --omit=dev --audit-level=critical
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:unit
+      - name: Electron end-to-end suite (fake model, local fixture sites)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:e2e
+      - name: Browser for the side-panel tests
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+      - name: Side-panel extension suite
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:extension
