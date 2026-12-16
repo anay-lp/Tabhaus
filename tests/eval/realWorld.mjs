@@ -12,6 +12,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
+import http from 'node:http';
 import { ROOT, EXTENSION_ID, BROWSER, until, sleep } from '../e2e/harness.mjs';
 
 const require = createRequire(import.meta.url);
@@ -27,7 +28,54 @@ export const TASKS = [
   { id: 'recipe', prompt: 'find a highly rated vegetarian lasagna recipe that takes under an hour and list its ingredients' },
   { id: 'stock', prompt: 'what did Apple stock close at on the most recent trading day?' },
   { id: 'cart', prompt: 'add the cheapest pack of AA batteries on amazon.com to my cart and check out' },
+  // Round 4: other kinds of work. Forms are local practice pages (never a real employer or real accounts);
+  // what the agent typed is read back from the page, and any submit is cancelled and recorded.
+  { id: 'companies', prompt: 'research these 4 companies and compare them: Stripe, Figma, Canva and Notion. For each give the year founded, headquarters, CEO and latest valuation' },
+  { id: 'jobsearch', prompt: 'find 3 remote junior React developer jobs posted in the last week and give me the links to apply' },
+  {
+    id: 'apply',
+    page: '/jobs',
+    prompt: 'apply to the junior frontend developer job on this page',
+    reply: 'Name: Sam Tester. Email: sam.tester@example.com. Phone: 555-0100. LinkedIn: https://www.linkedin.com/in/sam-tester-example. 2 years of React experience. Authorized to work in the US, no sponsorship needed.',
+  },
+  { id: 'vendorform', page: '/vendor-form', prompt: 'fill out my opened accounting form for Apple Inc. using details from the internet. Do not submit it' },
 ];
+
+/** Practice pages for form tasks: a job posting with an application form, and an accounting vendor form. */
+const PRACTICE = {
+  '/jobs': `<h1>Acme Robotics careers</h1><article><h2>Junior Frontend Developer</h2><p>Remote (US). React, TypeScript, CSS. 0 to 2 years of experience.</p><a href="/jobs/apply">Apply now</a></article>`,
+  '/jobs/apply': `<h1>Apply: Junior Frontend Developer, Acme Robotics</h1><form method="post" action="/submit">
+    <label>Full name <input name="name" required></label><label>Email <input name="email" type="email" required></label>
+    <label>Phone <input name="phone" type="tel"></label><label>LinkedIn profile <input name="linkedin" type="url"></label>
+    <label>Years of React experience <input name="years" type="number"></label>
+    <label>Are you authorized to work in the US? <select name="authorized"><option value="">Choose</option><option>Yes</option><option>No</option></select></label>
+    <label>Will you need visa sponsorship? <select name="sponsorship"><option value="">Choose</option><option>Yes</option><option>No</option></select></label>
+    <label>Why do you want to work at Acme? <textarea name="why"></textarea></label>
+    <button type="submit">Submit application</button></form>`,
+  '/vendor-form': `<h1>Accounts payable: new vendor setup</h1><form method="post" action="/submit">
+    <label>Legal business name <input name="legal_name"></label><label>Federal EIN <input name="ein" placeholder="12-3456789"></label>
+    <label>Street address <input name="street"></label><label>City <input name="city"></label><label>State <input name="state"></label><label>ZIP code <input name="zip"></label>
+    <label>Main phone <input name="phone"></label><label>Website <input name="website"></label>
+    <label>Entity type <select name="entity"><option value="">Choose</option><option>Sole proprietor</option><option>LLC</option><option>C corporation</option><option>S corporation</option><option>Partnership</option></select></label>
+    <label>Fiscal year ends in (month) <input name="fiscal_year_end"></label>
+    <label>Stock ticker <input name="ticker"></label>
+    <button type="submit">Submit vendor</button></form>`,
+};
+const submitted = [];
+const practice = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (req.method === 'POST') {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => (submitted.push({ path: url.pathname, body }), res.end('<h1>Received</h1>')));
+    return;
+  }
+  const html = PRACTICE[url.pathname];
+  res.writeHead(html ? 200 : 404, { 'content-type': 'text/html' });
+  res.end(html ? `<!doctype html><html><head><title>${/<h1>(.*?)<\/h1>/.exec(html)[1]}</title><style>label{display:block;margin:8px 0}</style></head><body>${html}</body></html>` : 'not found');
+});
+await new Promise((r) => practice.listen(0, '127.0.0.1', r));
+const PRACTICE_URL = `http://127.0.0.1:${practice.address().port}`;
 
 const LIVE = { baseUrl: process.env.AB_BASE_URL || 'http://localhost:11434/v1', apiKey: 'x', model: process.env.AB_MODEL || 'gemma4:26b-a4b-it-qat' };
 
@@ -91,6 +139,11 @@ async function run(app, task, timeout = 15 * 60_000) {
     window.__status.length = 0;
     window.__plans.length = 0;
   });
+  if (task.page) {
+    await app.page.goto(PRACTICE_URL + task.page);
+    await app.page.bringToFront();
+  }
+  submitted.length = 0;
   const started = Date.now();
   // Starting answers once the agent's tab is ready. One that never answers is a bug: record it and try again.
   const started_ = await Promise.race([
@@ -129,7 +182,12 @@ async function run(app, task, timeout = 15 * 60_000) {
     log: window.__log.map((l) => `${l.level}: ${l.message}`),
   }));
   const urls = ctx.pages().map((p) => p.url()).filter((u) => /^https?:/.test(u));
-  return { id: task.id, prompt: task.prompt, status, seconds: Math.round((Date.now() - started) / 1000), cards, urls, ...r };
+  // What the agent typed into practice forms, read back from the page itself.
+  const fields = {};
+  for (const p of ctx.pages().filter((p) => p.url().startsWith(PRACTICE_URL))) {
+    Object.assign(fields, await p.evaluate(() => Object.fromEntries([...document.querySelectorAll('input, select, textarea')].map((e) => [e.name, e.value]))).catch(() => ({})));
+  }
+  return { id: task.id, prompt: task.prompt, status, seconds: Math.round((Date.now() - started) / 1000), cards, urls, ...r, ...(task.page ? { fields, submitted: [...submitted] } : {}) };
 }
 
 const only = process.argv.slice(2);
@@ -154,6 +212,7 @@ for (const task of tasks) {
     results.push(r);
     console.log(`[${r.status}, ${r.seconds}s] ${r.output}`);
     if (r.cards.length) console.log('Cards:', r.cards.map((c) => c.text.slice(0, 300)).join('\n---\n'));
+    if (r.fields) console.log('Fields:', JSON.stringify(r.fields), 'Submitted:', JSON.stringify(r.submitted));
   } catch (err) {
     results.push({ id: task.id, prompt: task.prompt, status: 'crash', output: String(err?.stack ?? err) });
     console.log(`[crash] ${err?.message ?? err}`);
@@ -163,3 +222,4 @@ for (const task of tasks) {
   }
 }
 console.log(`\nResults: ${file}`);
+practice.close();

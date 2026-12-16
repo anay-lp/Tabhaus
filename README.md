@@ -216,7 +216,7 @@ AB_MODEL=gemma4:26b-a4b-it-qat node tests/eval/realWorld.mjs            # everyd
 AB_MODEL=gemma4:26b-a4b-it-qat node tests/eval/realWorld.mjs flight hotel   # only these tasks
 ```
 
-The real-world run asks for things like the cheapest flight on a date, a car for sale, a hotel, a GPU price, a weather forecast, rentals, a recipe, a stock close and an Amazon checkout, one fresh service and browser per task. Everything runs headless, so nothing opens on screen or takes focus. Every approval card is cancelled, so nothing is bought or sent. Answers, plans and logs go to `tests/eval/results/<time>.json` for a person to check against the sites; a task that never starts is recorded with the service's log and tried once more. Run `npm run build` first.
+The real-world run asks for things like the cheapest flight on a date, a car for sale, a hotel, a GPU price, a weather forecast, rentals, a recipe, a stock close, an Amazon checkout, researching four companies, a job search, applying to a job and filling in an accounting form, one fresh service and browser per task. The job application and the accounting form are local practice pages served by the runner, never a real employer or account; what the agent typed is read back from the page and any submit is recorded. Everything runs headless, so nothing opens on screen or takes focus. Every approval card is cancelled, so nothing is bought or sent. Answers, plans and logs go to `tests/eval/results/<time>.json` for a person to check against the sites; a task that never starts is recorded with the service's log and tried once more. Run `npm run build` first.
 
 ```bash
 npm run test:extension   # the side-panel suite alone

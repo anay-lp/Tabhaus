@@ -747,3 +747,11 @@ test('passwords: an old file is migrated once, a locked one is never overwritten
   execFileSync(process.execPath, ['-e', `const { PasswordManager } = require(${JSON.stringify(path.join(D, 'passwordManager.js'))}); new PasswordManager().getCredentials();`], { env: { ...process.env, AGENT_BROWSER_USER_DATA: dir2, TABHAUS_KEYSTORE: 'file' } });
   assert.ok(!fs.readdirSync(dir2).some((f) => fs.readFileSync(path.join(dir2, f), 'utf8').includes('plainpw')));
 });
+
+test('"my opened form" means the tab the user has open', () => {
+  const { usesCurrentPage } = load('chromeAgent.js');
+  for (const p of ['fill out my opened accounting form for Apple Inc. using details from the internet', 'fill in the form I have open', 'finish the open tab', 'apply to the junior frontend developer job on this page'])
+    assert.ok(usesCurrentPage(p), p);
+  for (const p of ['find an open source accounting app', 'what forms are open to the public'])
+    assert.ok(!usesCurrentPage(p), p);
+});
