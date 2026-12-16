@@ -11,10 +11,11 @@ import { ComputerOrchestrator } from './orchestrator';
 import { dismissTask, unfinishedTask } from './taskStore';
 import { readResume } from './preflight';
 import { toolSandbox } from './toolSandbox';
+import { serviceCommand } from './autostart';
 import { bridgeAddress, browserDataDir, isWindows, readRegistryDefault, registryKey, writeRegistryDefault, type HostBrowser } from './platform';
 
 /** Games need a visible tab; "this page" means the one the user is looking at. */
-export const usesCurrentPage = (prompt: string): boolean => /\b(this|current|the open) (page|tab|site|form|article|video|email|thread|post|product|document|quiz|assignment|application|job)\b|\b(on|from|in) here\b|\bthis\s*[.!?]?$|\bplay\b/i.test(prompt);
+export const usesCurrentPage = (prompt: string): boolean => /\b(this|current|the open) (page|tab|site|form|article|video|email|thread|post|product|document|quiz|assignment|application|job)\b|\b(on|from|in) here\b|\b(on|from|in) (the|my) (page|tab|screen)\b|\b(go|move|skip|jump|take me) (on |back )?to (the|my) (next|previous|following|prior) \w+|\bthis\s*[.!?]?$|\bplay\b/i.test(prompt);
 
 /** Runs the same agent on tabs of the user's own Edge or Chrome, controlled from the extension's side panel. */
 export class ChromeAgent {
@@ -22,6 +23,7 @@ export class ChromeAgent {
   private readonly orchestrator: ComputerOrchestrator;
   private tab: ChromeTab | null = null;
   private ownTab: number | undefined;
+  private releaseTimer: ReturnType<typeof setTimeout> | undefined;
   /** What a panel needs to pick up where it was after being closed. */
   private state = { status: 'idle' as string, logs: [] as unknown[], approval: null as unknown };
   /** "Do next" lives here, not in the panel, so closing the panel does not lose it. */
@@ -44,7 +46,11 @@ export class ChromeAgent {
       onStatus: (s) => {
         emit('status')(s);
         if ((s === 'completed' || s === 'error') && this.queue.length) setTimeout(() => void this.runNext(), 700);
-        if (s === 'idle' || s === 'completed' || s === 'error') setTimeout(() => void this.release(), 3500);
+        // Lets go of the tab after the outcome has shown; a task that starts sooner cancels it.
+        if (s === 'idle' || s === 'completed' || s === 'error') {
+          clearTimeout(this.releaseTimer);
+          this.releaseTimer = setTimeout(() => void this.release(), 3500);
+        }
       },
       onFrame: () => {},
       onApprovalRequest: emit('approval'),
@@ -147,6 +153,7 @@ export class ChromeAgent {
   }
 
   private async start(prompt: string, file?: string, turbo?: boolean, history?: Array<{ role: 'user' | 'assistant'; content: string }>, resume = false): Promise<void> {
+    clearTimeout(this.releaseTimer);
     this.orchestrator.stop();
     this.state.logs = [];
     const old = this.tab;
@@ -158,15 +165,18 @@ export class ChromeAgent {
     const mine = !inPlace && tabs.find((t) => t.id === this.ownTab && !t.active);
     const id = inPlace ? here.id : mine ? mine.id : ((await this.bridge.call('open', undefined, { url: usable ? here.url : 'about:blank' })) as number);
     if (!inPlace) this.ownTab = id;
-    if (mine && usable && mine.url !== here.url) await this.bridge.call('navigate', id, { url: here.url });
+    const target = usable ? here.url : '';
+    const moved = Boolean(mine && target && mine.url !== target);
+    if (moved) await this.bridge.call('navigate', id, { url: target });
     if (old && old.tabId !== id) {
       await old.detach().catch(() => {});
       old.dispose();
     }
     for (let i = 0; i < 25 && !inPlace && usable; i++) {
       await new Promise((r) => setTimeout(r, 300));
-      const t = ((await this.bridge.call('tabs')) as Array<{ id: number; status: string }>).find((x) => x.id === id);
-      if (!t || t.status === 'complete') break;
+      const t = ((await this.bridge.call('tabs')) as Array<{ id: number; status: string; url: string }>).find((x) => x.id === id);
+      // A reused tab still reports the old page as complete until the new one starts loading.
+      if (!t || (t.status === 'complete' && (!moved || t.url === target))) break;
     }
     this.tab = old?.tabId === id ? old : new ChromeTab(this.bridge, id);
     await this.tab.attach();
@@ -237,8 +247,11 @@ function writeLauncher(root: string): string {
   const relay = path.join(root, 'host.cjs');
   fs.copyFileSync(path.join(appRoot(), 'chrome', 'host', 'host.cjs'), relay);
   // How the connector starts the service when it is not running.
-  fs.writeFileSync(path.join(root, 'launch.json'), JSON.stringify([process.execPath, path.join(appRoot(), 'dist-service', 'main.js'), '--background']));
-  const node = process.execPath;
+  fs.writeFileSync(path.join(root, 'launch.json'), JSON.stringify(serviceCommand()));
+  // The Windows install starts the service with Tabhaus.exe, a copy of node.exe that opens no console window.
+  // The connector talks over stdin and stdout, so it runs with the plain node.exe beside it.
+  const beside = path.join(path.dirname(process.execPath), 'node.exe');
+  const node = isWindows && /tabhaus\.exe$/i.test(process.execPath) && fs.existsSync(beside) ? beside : process.execPath;
   // Test copies never start the real service.
   const noLaunch = Boolean(process.env.AGENT_BROWSER_TEST);
   if (isWindows) {

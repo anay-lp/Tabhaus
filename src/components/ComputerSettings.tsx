@@ -283,7 +283,7 @@ export const ComputerSettings: React.FC<{ isLight: boolean }> = ({ isLight }) =>
           {heading(User, 'Your profile')}
           <p className={`text-xs ${muted}`}>Used to fill in forms. Anything left blank is never guessed; the assistant asks you instead.</p>
           <form
-            className="grid sm:grid-cols-2 gap-2"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-2 [&>*]:min-w-0"
             onSubmit={(e) => {
               e.preventDefault();
               void attempt('profile', async () => {
@@ -296,7 +296,7 @@ export const ComputerSettings: React.FC<{ isLight: boolean }> = ({ isLight }) =>
           >
             <div className={`sm:col-span-2 text-[11px] ${muted}`}>Resume
               <div className="flex gap-2 mt-0.5">
-                <button type="button" className={`${input} flex-1 text-left truncate`} onClick={() => attempt('profile', async () => {
+                <button type="button" className={`${input} flex-1 min-w-0 text-left truncate`} onClick={() => attempt('profile', async () => {
                   const file = await api.pickFile({ keep: true });
                   if (!file) return;
                   setProfile({ ...profile, resumePath: file });

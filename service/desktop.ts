@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findOnPath, isMac, isWindows } from './platform';
+import { userDataDir } from './env';
 
 /** Opening files, folders and links with the computer's own apps, and desktop notifications. */
 
@@ -15,9 +16,21 @@ const quiet = (cmd: string, args: string[]): Promise<void> =>
     });
   });
 
+/** In tests nothing opens: the target is written to a log the tests read instead. */
+function testOpen(target: string): boolean {
+  if (!process.env.AGENT_BROWSER_TEST) return false;
+  try {
+    fs.appendFileSync(path.join(userDataDir(), 'opened-in-tests.log'), `${target}\n`);
+  } catch {
+    // The log is only for tests.
+  }
+  return true;
+}
+
 /** Opens a file or folder in its default app. Resolves to '' on success, like Electron's shell.openPath. */
 export async function openPath(target: string): Promise<string> {
   if (!fs.existsSync(target)) return `${target} does not exist.`;
+  if (testOpen(target)) return '';
   try {
     if (isMac) await quiet('open', [target]);
     // explorer.exe opens files with their default app too, and never runs them as commands.
@@ -31,6 +44,7 @@ export async function openPath(target: string): Promise<string> {
 
 /** Shows a file selected in Finder, Explorer or the Linux file manager. */
 export async function showItemInFolder(target: string): Promise<void> {
+  if (testOpen(target)) return;
   if (isMac) return quiet('open', ['-R', target]);
   if (isWindows) return quiet('explorer.exe', [`/select,${target}`]);
   await openPath(path.dirname(target));
@@ -39,6 +53,7 @@ export async function showItemInFolder(target: string): Promise<void> {
 /** Opens an http(s) link in the default browser. Anything else is refused. */
 export async function openExternal(url: string): Promise<void> {
   if (!/^https?:\/\//i.test(url)) throw new Error('Only web links can be opened.');
+  if (testOpen(url)) return;
   if (isMac) return quiet('open', [url]);
   // rundll32 hands the link to the default browser without a shell, so & and ^ in it are safe.
   if (isWindows) return quiet('rundll32.exe', ['url.dll,FileProtocolHandler', url]);

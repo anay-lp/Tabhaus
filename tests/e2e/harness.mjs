@@ -4,10 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
+import net from 'node:net';
 
 const require = createRequire(import.meta.url);
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const { _electron } = require('playwright');
+const { chromium } = require('playwright');
+/** The extension's id follows from its manifest key; the service allows only this one. */
+export const EXTENSION_ID = /EXTENSION_ID = '([a-p]{32})'/.exec(fs.readFileSync(path.join(ROOT, 'service/chromeAgent.ts'), 'utf8'))[1];
+/** The browser for the tests: AB_BROWSER, else Playwright's own Chromium. Never the user's own profile. */
+export const BROWSER = process.env.AB_BROWSER || chromium.executablePath();
 
 const listen = (handler) =>
   new Promise((resolve) => {
@@ -473,8 +479,32 @@ export async function startModel() {
 // App
 // ---------------------------------------------------------------------------
 
-export async function launch({ site, model, env = {}, settings, seed, headless = false } = {}) {
+/** Whether something answers on the service's socket (or Windows pipe). */
+const answers = (address) =>
+  new Promise((resolve) => {
+    const c = net.connect(address);
+    c.once('connect', () => {
+      c.write(`${JSON.stringify({ control: 'ping' })}\n`);
+      c.once('data', () => {
+        c.destroy();
+        resolve(true);
+      });
+    });
+    c.once('error', () => resolve(false));
+    setTimeout(() => {
+      c.destroy();
+      resolve(false);
+    }, 2000);
+  });
+
+/**
+ * Starts the Tabhaus service (plain Node, its own scratch data folder) and a scratch Chromium with the
+ * extension loaded and its connector registered, then opens the side panel's page. `win` is the panel;
+ * `page` is the tab the person is looking at.
+ */
+export async function launch({ site, model, env = {}, settings, seed, browser = true } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-browser-e2e-'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-browser-profile-'));
   if (settings !== null) {
     fs.writeFileSync(
       path.join(userData, 'agent-browser-settings.json'),
@@ -482,42 +512,66 @@ export async function launch({ site, model, env = {}, settings, seed, headless =
     );
   }
   seed?.(userData);
-  const app = await _electron.launch({
-    // Password encryption without prompts: a mock keychain on macOS; on Linux CI there is no keyring, so use Chromium's basic store.
-    args: [ROOT, ...(headless ? ['--headless'] : []), ...({ darwin: ['--use-mock-keychain'], linux: ['--password-store=basic'] }[process.platform] ?? [])],
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      AGENT_BROWSER_TEST: '1',
-      AGENT_BROWSER_USER_DATA: userData,
-      VITE_DEV_SERVER_URL: 'false',
-      AGENT_BROWSER_LOCAL_SERVERS: model ? model.url : '',
-      AGENT_BROWSER_SEARCH_URL: `${site.url}/search?q=%s`,
-      AGENT_BROWSER_SEARCH_PAGE: `${site.url}/search?q=%s`,
-      AGENT_BROWSER_WEBASSIGN_URL: `${site.url}/wa/home`,
-      AGENT_BROWSER_LINKEDIN_URL: site.url,
-      AGENT_BROWSER_WEBMAIL_URL: `${site.url}/mail`,
-      ...env,
-    },
+  const { bridgeAddress } = require(path.join(ROOT, 'dist-service/platform.js'));
+  const address = bridgeAddress(userData);
+  const childEnv = {
+    ...process.env,
+    AGENT_BROWSER_TEST: '1',
+    AGENT_BROWSER_USER_DATA: userData,
+    AGENT_BROWSER_BRIDGE: profile,
+    // Password encryption with a key file instead of the real Keychain, DPAPI or keyring.
+    TABHAUS_KEYSTORE: 'file',
+    // Scheduled tasks and research reads use the same test browser when no browser tab is connected.
+    TABHAUS_BROWSER: BROWSER,
+    AGENT_BROWSER_LOCAL_SERVERS: model ? model.url : '',
+    AGENT_BROWSER_SEARCH_URL: `${site.url}/search?q=%s`,
+    AGENT_BROWSER_SEARCH_PAGE: `${site.url}/search?q=%s`,
+    AGENT_BROWSER_WEBASSIGN_URL: `${site.url}/wa/home`,
+    AGENT_BROWSER_LINKEDIN_URL: site.url,
+    AGENT_BROWSER_WEBMAIL_URL: `${site.url}/mail`,
+    ...env,
+  };
+  const proc = spawn(process.execPath, [path.join(ROOT, 'dist-service/main.js'), '--background'], { cwd: ROOT, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  const output = [];
+  proc.stdout.on('data', (d) => output.push(String(d)));
+  proc.stderr.on('data', (d) => output.push(String(d)));
+  await until(() => proc.exitCode === null && answers(address), 'the Tabhaus service to start', 20000).catch((err) => {
+    throw new Error(`${err.message}\n${output.join('').slice(-2000)}`);
   });
-  const proc = app.process();
-  if (headless) {
-    // No window at all: only the agent the Edge extension talks to.
+  const stopService = async () => {
+    if (proc.exitCode === null) proc.kill('SIGTERM');
+    await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(6000)]);
+    const clean = proc.exitCode !== null || proc.signalCode === 'SIGTERM';
+    if (proc.exitCode === null) proc.kill('SIGKILL');
+    return clean;
+  };
+  if (!browser) {
     return {
-      app,
+      proc,
       userData,
+      output,
       close: async () => {
-        await Promise.race([app.close().catch(() => {}), sleep(8000)]);
-        proc.kill('SIGKILL');
+        const clean = await stopService();
         fs.rmSync(userData, { recursive: true, force: true });
+        fs.rmSync(profile, { recursive: true, force: true });
+        return clean;
       },
     };
   }
-  const win = await until(() => app.windows().find((w) => w.url().includes('dist/index.html')), 'main window');
+  const ext = path.join(ROOT, 'chrome/extension');
+  const ctx = await chromium.launchPersistentContext(profile, {
+    headless: false,
+    executablePath: BROWSER,
+    viewport: { width: 1200, height: 820 },
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--window-size=1280,900'],
+  });
+  // The panel first and the user's tab last, so the user's tab is in the window the browser last focused,
+  // the same as a person clicking the panel beside the page they are on.
+  const win = ctx.pages()[0] ?? (await ctx.newPage());
+  await win.goto(`chrome-extension://${EXTENSION_ID}/panel/panel.html`);
   await win.waitForFunction(() => Boolean(window.agentBrowser));
-  await win.waitForSelector('aside', { state: 'attached' });
-  await win.click('[title*="Assistant" i]');
-  await win.waitForSelector('aside');
+  await until(() => win.evaluate(() => !document.querySelector('[role="alert"]')?.innerText.includes('not running')), 'panel to connect', 30000);
   await win.evaluate(() => {
     window.__log = [];
     window.__status = [];
@@ -526,21 +580,25 @@ export async function launch({ site, model, env = {}, settings, seed, headless =
     window.agentBrowser.onAgentStatus((s) => window.__status.push(s));
     window.agentBrowser.onOrchestratorPlan((p) => p && window.__plans.push(p));
   });
+  const page = await ctx.newPage();
+  await page.bringToFront();
 
   /** Runs code inside the tab whose URL contains `match`. */
-  const tab = (match, code) =>
-    app.evaluate(async ({ webContents }, [m, c]) => {
-      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().includes(m));
-      if (!wc) return { missing: true };
-      return wc.executeJavaScript(c);
-    }, [match, code]);
+  const tab = async (match, code) => {
+    // Newest first: work the user did not point at runs in the agent's own background tab, opened later.
+    const p = [...ctx.pages()].reverse().find((x) => !x.isClosed() && !x.url().startsWith('chrome-extension:') && x.url().includes(match));
+    if (!p) return { missing: true };
+    return p.evaluate(code);
+  };
 
   const open = async (url) => {
-    await win.evaluate((u) => window.agentBrowser.navigate(u), url);
+    await page.goto(url).catch(() => {});
+    await page.bringToFront();
     await until(() => tab(url, 'document.readyState === "complete" && location.href !== "about:blank"').then((v) => v === true), `load ${url}`);
   };
 
   const ask = async (prompt, { turbo = false, file } = {}) => {
+    await page.bringToFront();
     await win.evaluate(() => {
       window.__log.length = 0;
       window.__status.length = 0;
@@ -569,11 +627,11 @@ export async function launch({ site, model, env = {}, settings, seed, headless =
   const intake = () => win.waitForSelector('[data-testid="approval-card"][aria-label="I need your answer to start"]', { timeout: 30000 });
   const submit = () => win.click('[data-testid="approval-card"] footer button:first-child');
   const close = async () => {
-    await Promise.race([app.close().catch(() => {}), sleep(8000)]);
-    const clean = proc.exitCode !== null;
-    proc.kill('SIGKILL');
+    await Promise.race([ctx.close().catch(() => {}), sleep(8000)]);
+    const clean = await stopService();
     fs.rmSync(userData, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true });
     return clean;
   };
-  return { app, win, tab, open, ask, done, intake, submit, approval, answer, close, userData, workspace: path.join(fs.realpathSync(userData), 'workspace') };
+  return { ctx, page, win, proc, output, tab, open, ask, done, intake, submit, approval, answer, close, userData, workspace: path.join(fs.realpathSync(userData), 'workspace') };
 }

@@ -2,6 +2,8 @@ import test, { before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
 import { launch, startModel, startSite, until, sleep, ROOT } from './harness.mjs';
 
 let site, model, a;
@@ -21,8 +23,11 @@ beforeEach(async () => {
   Object.assign(model.ctl, { browser: null, vision: null, delay: 0, models: ['test-chat', 'qwen2.5-coder:7b'], malformedOnce: 0, code: null, coderFailsFirst: false, draft: null, plan: null, mcp: null, questions: null, webPlan: null });
   model.ctl.calls.length = 0;
   await a.win.evaluate(() => window.agentBrowser.stopAgentTask());
-  await a.app.evaluate(({ app }) => app.isReady());
+  // A test that failed with Settings open must not hide the chat from the next one.
+  await a.win.evaluate(() => document.querySelector('[aria-label="Back to chat"]')?.click());
 });
+/** Files the service opened with the computer's own apps (recorded instead of opened, in tests). */
+const opened = () => fs.readFileSync(path.join(a.userData, 'opened-in-tests.log'), 'utf8').split('\n').filter(Boolean);
 // Model discovery is cached briefly; asking for status refreshes it.
 const refreshModels = () => a.win.evaluate(() => window.agentBrowser.getModelStatus());
 
@@ -209,7 +214,7 @@ test('gate: local files are unreachable from navigate, and element ids are const
   model.ctl.browser = () => (++step === 1 ? { thought: 'x', action: 'navigate', target: '', value: 'file:///etc/passwd' } : step === 2 ? { thought: 'page said so', action: 'navigate', target: '', value: `${site.url}/evil` } : { thought: 'x', action: 'done', target: '', value: 'Finished looking.' });
   await a.ask('navigate around and click nothing');
   await a.done();
-  const urls = await a.app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
+  const urls = a.ctx.pages().map((p) => p.url());
   assert.ok(!urls.some((u) => u.includes('passwd')));
   assert.ok(!site.state.hits.some((h) => h.path === '/evil'), 'an address planted in page text is not followed');
   const call = model.ctl.calls.find((c) => c.schema?.properties?.target);
@@ -357,13 +362,13 @@ test('tab safety: switching tabs does not move the agent', async () => {
   model.ctl.delay = 400;
   model.ctl.browser = () => (++step === 1 ? { thought: 'go', action: 'navigate', target: '', value: `${site.url}/slow?agent=1` } : { thought: 'd', action: 'done', target: '', value: 'Opened it.' });
   await a.ask('open the slow page then click around here');
-  await a.win.evaluate((u) => window.agentBrowser.createTab(u), `${site.url}/article/gamma?mine=1`);
+  const mine = await a.ctx.newPage();
+  await mine.goto(`${site.url}/article/gamma?mine=1`);
   const r = await a.done();
   assert.equal(r.status, 'completed', r.output);
-  const { tabs } = await a.win.evaluate(() => window.agentBrowser.getTabs());
-  assert.ok(tabs.some((t) => t.url.includes('mine=1')), 'the user tab was left alone');
-  const { activeTabId } = await a.win.evaluate(() => window.agentBrowser.getTabs());
-  await a.win.evaluate((id) => window.agentBrowser.closeTab(id), activeTabId);
+  assert.equal(mine.url(), `${site.url}/article/gamma?mine=1`, 'the user tab was left alone');
+  await mine.close();
+  await a.page.bringToFront();
 });
 
 test('login wall: hands over to the user, even in turbo', async () => {
@@ -463,7 +468,7 @@ test('assignment: turbo still stops when something needs the user', async () => 
   assert.equal(site.state.submissions.length, 0);
 });
 
-test('computer: writes and runs Python, repairs a failure, and the output opens in a tab', async () => {
+test('computer: writes and runs Python, repairs a failure, and the output opens in its app', async () => {
   await refreshModels();
   model.ctl.coderFailsFirst = true;
   await a.ask('write a python script that computes squares and saves squares.csv');
@@ -472,9 +477,7 @@ test('computer: writes and runs Python, repairs a failure, and the output opens 
   assert.match(r.output, /total 55/);
   assert.match(fs.readFileSync(path.join(a.workspace, 'squares.csv'), 'utf8'), /5,25/);
   await a.win.click('[data-testid="deliverables"] >> text=squares.csv');
-  await until(() => a.tab('squares.csv.html', 'document.querySelectorAll("td").length').then((n) => n === 10), 'csv preview tab');
-  const { activeTabId } = await a.win.evaluate(() => window.agentBrowser.getTabs());
-  await a.win.evaluate((id) => window.agentBrowser.closeTab(id), activeTabId);
+  await until(() => opened().some((f) => f.endsWith('squares.csv')), 'opened with the computer\'s own app');
 });
 
 test('computer: Node runs without a Node install, and an attached file can be processed', async () => {
@@ -498,7 +501,7 @@ test('computer: destructive code needs approval', async () => {
   assert.ok(fs.existsSync(path.join(a.workspace, 'keep.txt')));
 });
 
-test('computer: spreadsheets, HTML apps and PDFs open inside the browser', async () => {
+test('computer: spreadsheets, HTML apps and PDFs are made and open in their apps', async () => {
   await refreshModels();
   await a.ask('create an excel spreadsheet of device weights');
   let r = await a.done();
@@ -508,12 +511,12 @@ test('computer: spreadsheets, HTML apps and PDFs open inside the browser', async
   r = await a.done();
   assert.equal(r.status, 'completed', r.output);
   await a.win.evaluate(() => window.agentBrowser.openDeliverable('tip.html'));
-  await until(() => a.tab('tip.html', 'document.getElementById("t")?.dataset.ready === "1"'), 'html app running');
+  await until(() => opened().some((f) => f.endsWith('tip.html')), 'html app opened');
   await a.ask('write a pdf document about devices called devices.pdf');
   r = await a.done();
   assert.equal(r.status, 'completed', r.output);
   await a.win.evaluate(() => window.agentBrowser.openDeliverable('devices.pdf'));
-  await until(async () => (await a.win.evaluate(() => window.agentBrowser.getTabs())).tabs.some((t) => t.url.endsWith('devices.pdf')), 'pdf tab');
+  await until(() => opened().some((f) => f.endsWith('devices.pdf')), 'pdf opened');
   await assert.rejects(a.win.evaluate(() => window.agentBrowser.openDeliverable('/etc/hosts')), /outside the workspace/);
 });
 
@@ -548,7 +551,7 @@ test('jobs: without turbo each application waits for approval', async () => {
 
 test('due work: Canvas list for this week, drafts, fills the form, submits only after approval', async () => {
   await refreshModels();
-  await a.win.evaluate(() => window.agentBrowser.navigate('agent://home'));
+  await a.page.goto('about:blank');
   site.state.submissions.length = 0;
   await a.ask('find out what assignments i have due this week and give me a list and a helping hand in completing the assignments', { turbo: true });
   await a.intake();
@@ -698,28 +701,32 @@ test('intake: open-ended site tasks ask the model what is missing, secrets are n
   assert.ok(model.ctl.calls.some((c) => c.schema?.properties?.target && /date: Friday/.test(c.user)));
 });
 
-test('layout: page and assistant share the window, narrow windows show one at a time, nothing overflows', async () => {
-  await a.open(`${site.url}/slow`);
-  const size = (w, h) => a.app.evaluate(({ BrowserWindow }, [x, y]) => BrowserWindow.getAllWindows().find((b) => b.webContents.getURL().includes('index.html')).setContentSize(x, y), [w, h]);
-  for (const [w, h] of [[1728, 1050], [1280, 800], [1000, 700], [700, 560]]) {
-    await size(w, h);
-    await sleep(350);
-    const m = await a.win.evaluate(() => ({ iw: innerWidth, sw: document.documentElement.scrollWidth, aside: document.querySelector('aside').getBoundingClientRect().toJSON() }));
-    assert.ok(m.sw <= m.iw + 1, `no sideways scroll at ${w}`);
-    assert.ok(m.aside.right <= m.iw + 1 && m.aside.bottom <= (await a.win.evaluate(() => innerHeight)) + 1);
-    if (m.iw < 860) assert.ok(m.aside.width > m.iw - 2, 'assistant fills a narrow window');
-    else assert.ok(m.aside.width <= m.iw / 2 + 1);
+test('layout: the panel and its settings fit every width, nothing overflows', async () => {
+  for (const [w, h] of [[320, 600], [400, 700], [560, 800], [900, 900]]) {
+    await a.win.setViewportSize({ width: w, height: h });
+    await sleep(200);
+    for (const view of ['chat', 'settings']) {
+      if (view === 'settings') await a.win.click('[aria-label="Settings"]');
+      const m = await a.win.evaluate(() => ({ iw: innerWidth, ih: innerHeight, sw: document.documentElement.scrollWidth, aside: document.querySelector('aside').getBoundingClientRect().toJSON() }));
+      assert.ok(m.sw <= m.iw + 1, `no sideways scroll at ${w} (${view})`);
+      assert.ok(m.aside.right <= m.iw + 1 && m.aside.bottom <= m.ih + 1, `chat fits at ${w}`);
+      if (view === 'settings') {
+        for (const tab of ['Model', 'You and your files', 'Passwords', 'Tabhaus']) {
+          await a.win.click(`[role="tab"]:has-text("${tab}")`);
+          await sleep(150);
+          const sw = await a.win.evaluate(() => document.querySelector('[data-testid="panel-settings"] .overflow-y-auto').scrollWidth - document.querySelector('[data-testid="panel-settings"] .overflow-y-auto').clientWidth);
+          assert.ok(sw <= 1, `settings ${tab} fits at ${w}`);
+        }
+        await a.win.click('[aria-label="Back to chat"]');
+      }
+    }
   }
-  await size(1440, 900);
-  await a.win.click('[aria-label="Fill the window"]');
-  await sleep(250);
-  assert.ok(await a.win.evaluate(() => document.querySelector('aside').getBoundingClientRect().width > innerWidth - 2));
-  await a.win.click('[aria-label="Show the page"]');
+  await a.win.setViewportSize({ width: 1200, height: 820 });
 });
 
 test('any prompt: unscripted account work goes to the browser agent, plans, reads, acts in order and gates the drop', async () => {
   await refreshModels();
-  await a.win.evaluate(() => window.agentBrowser.navigate('agent://home'));
+  await a.page.goto('about:blank');
   model.ctl.webPlan = { startUrl: `${site.url}/fantasy`, steps: ['Open my team', 'Look at free agents', 'Make changes'], finishedWhen: 'best lineup' };
   model.ctl.plan = { steps: [{ title: 'Improve the team', agent: 'browser', instruction: 'go to my fantasy league, read team and free agents, make it best', after: [] }] };
   const find = (c, re) => c.user.match(re)?.[1] ?? '';
@@ -762,24 +769,12 @@ test('any prompt: "open X and do Y" is never finished by just opening X', async 
   }
 });
 
-test('autofill: fills a sign-in form inside a cross-site frame, never sign-up forms or other sites', async () => {
+test('saved logins: the agent signs in with one after asking, and only on its own site', async () => {
+  site.state.frameLogins.length = 0;
   const local = site.url.replace('127.0.0.1', 'localhost');
   await a.win.evaluate((u) => window.agentBrowser.saveCredential({ name: 'l', url: u, username: 'riley@example.com', password: 'frame-pass' }), local);
-  const inFrame = (code) => a.app.evaluate(async ({ webContents }, c) => {
-    for (const w of webContents.getAllWebContents()) for (const f of w.mainFrame.framesInSubtree) if (f.url.includes('/frameform')) return f.executeJavaScript(c);
-    return null;
-  }, code);
-  await a.open(`${site.url}/framed`);
-  await until(() => inFrame(`document.getElementById('p').value === 'frame-pass' && document.getElementById('e').value === 'riley@example.com'`), 'frame autofill');
-  assert.equal(await a.tab('/framed', 'typeof window.ipcRenderer + typeof window.require'), 'undefinedundefined');
-  await a.open(`${local}/signup`);
-  await sleep(900);
-  assert.equal(await a.tab('/signup', `document.getElementById('p').value + document.getElementById('e').value`), '');
-});
-
-test('autofill: the agent signs in with the saved login after asking', async () => {
-  site.state.frameLogins.length = 0;
-  await a.open(`${site.url}/framed`);
+  assert.ok((await a.win.evaluate(() => window.agentBrowser.getSavedCredentials())).every((c) => !('password' in c)), 'the panel never receives passwords');
+  await a.open(`${local}/frameform`);
   model.ctl.browser = () => ({ thought: 'd', action: 'done', target: '', value: 'Signed in and looked around.' });
   await a.ask('click around on this site');
   await a.win.waitForSelector('[data-testid="approval-card"] >> text=saved login riley@example.com', { timeout: 20000 });
@@ -787,65 +782,6 @@ test('autofill: the agent signs in with the saved login after asking', async () 
   await a.answer(true);
   assert.match((await a.done()).output, /Signed in/);
   assert.deepEqual(site.state.frameLogins, ['frame-pass']);
-});
-
-test('autofill: survives a page that rebuilds its form, and opens the account list on click', async () => {
-  await a.open(`${site.url.replace('127.0.0.1', 'localhost')}/hydrate`);
-  await sleep(1500);
-  await until(() => a.tab('/hydrate', `document.getElementById('identifierId').value === 'riley@example.com'`), 'refill after rebuild', 8000);
-  await a.app.evaluate(async ({ webContents }) => {
-    const w = webContents.getAllWebContents().find((x) => x.getURL().includes('/hydrate'));
-    const r = await w.executeJavaScript(`(() => { const r = document.getElementById('identifierId').getBoundingClientRect(); return { x: Math.round(r.x + 20), y: Math.round(r.y + 8) }; })()`);
-    w.sendInputEvent({ type: 'mouseDown', ...r, button: 'left', clickCount: 1 });
-    w.sendInputEvent({ type: 'mouseUp', ...r, button: 'left', clickCount: 1 });
-  });
-  await until(() => a.tab('/hydrate', `[...document.documentElement.children].some((e) => e.tagName === 'DIV' && e.style.zIndex === '2147483647')`), 'account list', 4000);
-});
-
-test('google refusal: the Chrome route is offered in a tab and in a popup, once each', { skip: !fs.existsSync('/Applications/Google Chrome.app') && 'needs Google Chrome installed' }, async () => {
-  await a.app.evaluate(({ dialog, protocol, session }) => {
-    globalThis.__dialogs = [];
-    globalThis.__realBox = dialog.showMessageBox;
-    dialog.showMessageBox = async (_w, o) => {
-      globalThis.__dialogs.push(o.message);
-      return { response: 1 };
-    };
-    session.defaultSession.protocol.handle('https', () => new Response('<title>x</title><body>page</body>', { headers: { 'content-type': 'text/html' } }));
-  });
-  const asked = () => a.app.evaluate(() => globalThis.__dialogs);
-  const go = async (u) => {
-    await a.win.evaluate((x) => window.agentBrowser.navigate(x), u);
-    await until(() => a.tab(u, '1').then((x) => x === 1), u);
-  };
-  try {
-    await go('https://finance.yahoo.com/');
-    await go('https://accounts.google.com/v3/signin/identifier?x=1');
-    await a.tab('accounts.google.com', `history.pushState({}, '', '/v3/signin/rejected?rrk=46')`);
-    await until(async () => (await asked()).length === 1, 'offer in tab', 5000);
-    assert.match((await asked())[0], /Sign in to yahoo\.com with Chrome/);
-    await a.tab('rejected', `history.pushState({}, '', '/v3/signin/rejected?rrk=46&again=1')`);
-    await sleep(400);
-    assert.equal((await asked()).length, 1);
-
-    await go('https://login.yahoo.com/');
-    await a.tab('login.yahoo.com', `window.open('https://accounts.google.com/o/oauth2/popup', 'g', 'width=500,height=600'); 1`);
-    await until(() => a.tab('o/oauth2/popup', '1').then((x) => x === 1), 'popup');
-    await a.tab('o/oauth2/popup', `history.pushState({}, '', '/v3/signin/rejected?rrk=46&p=1')`);
-    await until(async () => (await asked()).length === 2, 'offer in popup', 5000);
-  } finally {
-    await a.app.evaluate(({ dialog, session }) => {
-      dialog.showMessageBox = globalThis.__realBox;
-      session.defaultSession.protocol.unhandle('https');
-    });
-  }
-});
-
-test('autofill: key button, and profile details for ordinary forms', async () => {
-  await a.open(`${site.url.replace('127.0.0.1', 'localhost')}/login`);
-  await until(() => a.tab('/login', `document.querySelector('[name=p]').value === 'frame-pass'`), 'login autofill');
-  await a.tab('/login', `document.querySelector('[name=p]').value = ''`);
-  assert.equal(await a.win.evaluate(() => window.agentBrowser.autofillActiveTab()), true);
-  await until(() => a.tab('/login', `document.querySelector('[name=p]').value === 'frame-pass'`), 'refill');
 });
 
 test('next item: opens the following course once, from the list or directly, and stops at the end', async () => {
@@ -878,7 +814,8 @@ test('memory: learn, recall into prompts, edit in Settings, refuse secrets', asy
   assert.match((await a.done()).output, /looks like a secret/);
   assert.doesNotMatch(fs.readFileSync(path.join(a.userData, 'memory.json'), 'utf8'), /hunter22/);
 
-  await a.win.evaluate(() => window.agentBrowser.createTab('agent://computer'));
+  await a.win.click('[aria-label="Settings"]');
+  await a.win.click('[role="tab"]:has-text("You and your files")');
   await a.win.waitForSelector('[data-testid="memory-section"]');
   await a.win.fill('[aria-label="Memory name"]', 'favorite editor');
   await a.win.fill('[aria-label="Memory value"]', 'vim');
@@ -890,6 +827,7 @@ test('memory: learn, recall into prompts, edit in Settings, refuse secrets', asy
   await a.win.waitForSelector('[data-testid="memory-section"] >> text=emacs');
   await a.win.click('[aria-label="Delete favorite editor"]');
   await until(async () => !(await a.win.$('text=emacs')), 'memory deleted');
+  await a.win.click('[aria-label="Back to chat"]');
 });
 
 test('schedules: created from chat, run silently in the background, post to the feed', async () => {
@@ -898,12 +836,11 @@ test('schedules: created from chat, run silently in the background, post to the 
   const tasks = await a.win.evaluate(() => window.agentBrowser.getScheduledTasks());
   assert.equal(tasks[0].scheduleExpr, 'daily:09:00');
   assert.equal(new Date(tasks[0].nextRunAt).getHours(), 9);
-  const before = await a.win.evaluate(() => window.agentBrowser.getTabs());
+  const before = a.ctx.pages().map((p) => p.url());
   await a.win.evaluate((id) => window.agentBrowser.runScheduledTaskNow(id), tasks[0].id);
-  const after_ = await a.win.evaluate(() => window.agentBrowser.getTabs());
-  assert.equal(after_.tabs.length, before.tabs.length);
-  assert.equal(after_.activeTabId, before.activeTabId, 'no visible tab was touched');
+  assert.deepEqual(a.ctx.pages().map((p) => p.url()), before, 'no tab of the user was touched, and the run\'s own tab closed');
   await a.win.waitForSelector('aside >> text=Scheduled: research device weights');
+  assert.equal((await a.win.evaluate(() => window.agentBrowser.getScheduledResults())).at(-1).taskName, tasks[0].name, 'kept for a panel opened later');
   await assert.rejects(a.win.evaluate(() => window.agentBrowser.scheduleTask({ name: 'x', instruction: 'y', scheduleExpr: 'whenever' })), /Invalid schedule/);
 });
 
@@ -950,9 +887,22 @@ test('page question: answers from the open page without leaving it', async () =>
   assert.match(r.output, /about a device/);
 });
 
-test('isolation: web pages cannot reach privileged IPC', async () => {
-  const has = await a.tab('/article/alpha', 'typeof window.agentBrowser + typeof window.require + typeof window.process');
-  assert.equal(has, 'undefinedundefinedundefined');
+test('isolation: web pages cannot reach the service, and the setup page needs its token', async () => {
+  const has = await a.tab('/article/alpha', 'typeof window.agentBrowser + typeof window.require + typeof window.process + typeof (window.chrome && chrome.runtime && chrome.runtime.connectNative)');
+  assert.equal(has, 'undefinedundefinedundefinedundefined');
+  const url = new URL(await a.win.evaluate(() => window.agentBrowser.openSetup()));
+  const token = url.searchParams.get('t');
+  assert.match(token, /^[0-9a-f]{48}$/);
+  const status = (p, init) => fetch(new URL(p, url.origin), init).then((r) => r.status);
+  assert.equal(await status('/'), 403, 'no token, no page');
+  assert.equal(await status(`/?t=${token}`), 200);
+  assert.equal(await status('/api/status', { method: 'POST', body: '[]' }), 403, 'no token header, no answer');
+  assert.equal(await status('/api/status', { method: 'POST', body: '[]', headers: { 'x-tabhaus-token': token, origin: 'https://evil.example' } }), 403, 'another site cannot call it');
+  const ok = await fetch(new URL('/api/status', url.origin), { method: 'POST', body: '[]', headers: { 'x-tabhaus-token': token } }).then((r) => r.json());
+  assert.equal(typeof ok.result.extensionConnected, 'boolean');
+  assert.equal(await status('/api/nope', { method: 'POST', body: '[]', headers: { 'x-tabhaus-token': token } }), 404);
+  // Reached through another name for this computer (DNS rebinding), it refuses.
+  assert.equal(await new Promise((r) => http.get({ host: '127.0.0.1', port: url.port, path: `/?t=${token}`, headers: { host: `evil.example:${url.port}` } }, (res) => r(res.statusCode))), 421);
 });
 
 const steps = () => model.ctl.calls.filter((c) => c.schema?.properties?.target);
@@ -1038,29 +988,37 @@ test('slow model and a huge page: every step fits the prompt budget and the task
   assert.ok(steps()[0].user.includes('Item 1 '), 'the start of the page is kept');
 });
 
-test('renderer: no uncaught errors, settings pages all render', async () => {
+test('panel: no uncaught errors, every settings section renders and saves', async () => {
   const errors = [];
   a.win.on('pageerror', (e) => errors.push(e.message));
-  for (const p of ['computer', 'ai', 'settings', 'history', 'extensions', 'passwords', 'performance', 'about']) {
-    await a.win.evaluate((x) => window.agentBrowser.navigate(`agent://${x}`), p);
+  await a.win.click('[aria-label="Settings"]');
+  await a.win.waitForSelector('[data-testid="model-roles"] >> text=planner');
+  await a.win.click('[data-testid="model-section"] button:has-text("Test")');
+  await a.win.waitForSelector('[data-testid="model-section"] [role="status"] >> text=Works');
+  await a.win.click('[data-testid="model-section"] button:has-text("Save")');
+  await a.win.waitForSelector('[data-testid="model-section"] >> text=Saved.');
+  for (const tab of ['You and your files', 'Passwords', 'Tabhaus']) {
+    await a.win.click(`[role="tab"]:has-text("${tab}")`);
     await sleep(250);
   }
-  await a.win.evaluate(() => window.agentBrowser.navigate('agent://ai'));
-  await a.win.waitForSelector('[data-testid="model-roles"] >> text=planner');
+  await a.win.waitForSelector('[data-testid="service-section"] >> text=Start Tabhaus when I log in');
+  await a.win.click('[aria-label="Back to chat"]');
   assert.deepEqual(errors, []);
 });
 
-test('quit: closes by itself, even with a page that asks before unloading', async () => {
-  const b = await launch({ site, model });
-  await b.open(`${site.url}/shop`);
-  await b.tab('/shop', `window.addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x'; })`);
-  const pid = b.app.process();
-  await b.app.evaluate(({ app }) => void setTimeout(() => app.quit(), 50));
-  await until(() => pid.exitCode !== null, 'app to exit', 7000);
-  await b.close();
+test('quit: the service stops cleanly, even mid-task, and a second copy never starts', async () => {
+  const b = await launch({ site, model, browser: false });
+  // A second start finds the running one and leaves; it does not fight it for the socket.
+  const second = await new Promise((resolve) => {
+    const p = spawn(process.execPath, [path.join(ROOT, 'dist-service/main.js'), '--background'], { env: { ...process.env, AGENT_BROWSER_TEST: '1', AGENT_BROWSER_USER_DATA: b.userData } });
+    p.on('exit', (code) => resolve(code));
+  });
+  assert.equal(second, 0);
+  assert.equal(b.proc.exitCode, null, 'the first copy is still running');
+  assert.ok(await b.close(), 'stopped on SIGTERM');
 });
 
-test('isolation: the test app never touches the real password file', async () => {
+test('isolation: the test service never touches the real password file', async () => {
   const creds = await a.win.evaluate(() => window.agentBrowser.getSavedCredentials());
   assert.ok(creds.every((c) => /127\.0\.0\.1|localhost/.test(c.url)), `${creds.length} logins visible`);
   assert.ok(fs.existsSync(path.join(a.userData, 'agent-passwords.json')));
@@ -1069,19 +1027,15 @@ test('isolation: the test app never touches the real password file', async () =>
 test('passwords: saved encrypted at rest, and an old plain file is encrypted on first read', async () => {
   const file = path.join(a.userData, 'agent-passwords.json');
   const secret = `pw-${Date.now()}-not-in-the-file`;
-  // Linux CI has no keyring: Chromium's basic store with an in-memory key still exercises the encrypted path.
-  await a.app.evaluate(({ safeStorage }) => process.platform === 'linux' && safeStorage.setUsePlainTextEncryption(true));
   const saved = await a.win.evaluate((s) => window.agentBrowser.saveCredential({ name: 'enc', url: 'http://127.0.0.1/enc', username: 'enc-user', password: s }), secret);
   try {
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), new RegExp(secret));
-    assert.match(fs.readFileSync(file, 'utf8'), /tabhaus-safestorage-v1/);
-    const creds = await a.win.evaluate(() => window.agentBrowser.getSavedCredentials());
-    assert.equal(creds.find((c) => c.id === saved.id)?.password, secret);
-
+    assert.match(fs.readFileSync(file, 'utf8'), /tabhaus-oskey-v1/);
+    assert.deepEqual(await a.win.evaluate(() => window.agentBrowser.passwordStatus()), { encrypted: true, error: null });
     const before = fs.readFileSync(file, 'utf8');
-    fs.writeFileSync(file, JSON.stringify([...creds, { id: 'legacy', name: 'old', url: 'http://127.0.0.1/old', username: 'old', password: 'legacy-plain-pw', createdAt: new Date().toISOString() }]));
+    fs.writeFileSync(file, JSON.stringify([{ id: 'legacy', name: 'old', url: 'http://127.0.0.1/old', username: 'old', password: 'legacy-plain-pw', createdAt: new Date().toISOString() }]));
     const again = await a.win.evaluate(() => window.agentBrowser.getSavedCredentials());
-    assert.ok(again.some((c) => c.password === 'legacy-plain-pw'));
+    assert.ok(again.some((c) => c.username === 'old'));
     await until(() => !fs.readFileSync(file, 'utf8').includes('legacy-plain-pw'), 'plain file re-encrypted', 3000);
     fs.writeFileSync(file, before);
   } finally {

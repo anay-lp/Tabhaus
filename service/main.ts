@@ -255,6 +255,11 @@ const setupHandlers = {
 
 async function openSetup(): Promise<string> {
   const url = await setupPageUrl(setupHandlers);
+  // The installer smoke test reads the address instead of opening a browser.
+  if (process.env.TABHAUS_SETUP_URL_FILE) {
+    fs.writeFileSync(process.env.TABHAUS_SETUP_URL_FILE, url);
+    return url;
+  }
   await openExternal(url).catch((err) => console.error('[setup] could not open the browser', err));
   return url;
 }
@@ -426,6 +431,13 @@ async function main(): Promise<void> {
       `${files.map((f) => `Registered the Tabhaus connector: ${f}`).join('\n')}\n` +
         `Now load the extension from ${extensionFolderPath()} (Developer mode > Load unpacked), then click the Tabhaus icon in the toolbar.\n`
     );
+    return;
+  }
+
+  // --quit stops a running copy (the Windows uninstaller and installer use it).
+  if (argv.includes('--quit')) {
+    const r = await askRunning('quit');
+    process.stdout.write(r ? 'Tabhaus stopped.\n' : 'Tabhaus was not running.\n');
     return;
   }
 

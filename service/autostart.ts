@@ -16,7 +16,17 @@ const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 
 /** The command that starts the service in the background. */
 export function serviceCommand(): string[] {
-  return [process.execPath, path.join(appRoot(), 'dist-service', 'main.js'), '--background'];
+  return [windowlessNode(), path.join(appRoot(), 'dist-service', 'main.js'), '--background'];
+}
+
+/**
+ * The Node.js to start the service with. The Windows install has Tabhaus.exe beside node.exe: the same
+ * program, marked to open no console window. Use it even when this copy was started with node.exe.
+ */
+export function windowlessNode(): string {
+  if (!isWindows) return process.execPath;
+  const gui = path.join(path.dirname(process.execPath), 'Tabhaus.exe');
+  return fs.existsSync(gui) ? gui : process.execPath;
 }
 
 const plistPath = () => path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
