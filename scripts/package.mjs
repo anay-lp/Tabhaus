@@ -53,10 +53,13 @@ async function nodeRuntime() {
   const dir = path.join(CACHE, file.replace(/\.(zip|tar\.xz|tar\.gz)$/, ''));
   if (!fs.existsSync(dir)) {
     if (ext === 'zip' && process.platform !== 'win32') run('unzip', ['-q', '-o', archive, '-d', CACHE]);
-    else if (ext === 'zip') run('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${CACHE}' -Force`]);
+    // Windows' own tar (bsdtar) unpacks zip files; Git's tar earlier in PATH does not, and Expand-Archive
+    // breaks when Windows PowerShell picks up PowerShell 7's module.
+    else if (ext === 'zip') run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', archive, '-C', CACHE]);
     else run('tar', ['-xf', archive, '-C', CACHE]);
   }
   const bin = platform === 'win32' ? path.join(dir, 'node.exe') : path.join(dir, 'bin', 'node');
+  if (!fs.existsSync(bin)) throw new Error(`Unpacking ${file} did not produce ${bin}.`);
   return { bin, license: path.join(dir, 'LICENSE'), version: file.match(/node-(v[\d.]+)/)[1] };
 }
 
