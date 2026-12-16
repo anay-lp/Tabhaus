@@ -792,6 +792,18 @@ test('research: a public company is found by its stock symbol', () => {
   assert.equal(research.tickerOf('Type Private Industry Software'), null);
 });
 
+test('cart: a product of another size or count is not added', () => {
+  const { wrongSize } = load('browserLoop.js');
+  const ask = 'add the cheapest pack of AA batteries on amazon.com to my cart and check out';
+  assert.equal(wrongSize(ask, 'Tenergy 2/3AA 450mAh NiCd Flat Top Rechargeable Battery w/Tabs'), 'size AA');
+  assert.equal(wrongSize(ask, 'Amazon Basics AAA Alkaline Batteries, 36-Pack'), 'size AA');
+  assert.equal(wrongSize(ask, 'Duracell Coppertop AA Batteries, 4 Count'), null);
+  assert.equal(wrongSize('buy a 24 pack of AA batteries', 'Energizer AA Batteries (8 Count)'), 'a 24 pack');
+  assert.equal(wrongSize('buy a 24 pack of AA batteries', 'Energizer AA Batteries, 24-Count'), null);
+  assert.equal(wrongSize('add the blue mug to my cart', 'Blue Mug, 12 oz'), null);
+  assert.equal(wrongSize(ask, ''), null);
+});
+
 test('research: every company in a comparison gets its own search', () => {
   assert.deepEqual(research.namedItems('research these 4 companies and compare them: Stripe, Figma, Canva and Notion. For each give the year founded, headquarters, CEO and latest valuation'), ['Stripe', 'Figma', 'Canva', 'Notion']);
   assert.deepEqual(research.namedItems('compare Toyota and Honda'), ['Toyota', 'Honda']);
