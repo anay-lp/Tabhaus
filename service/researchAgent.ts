@@ -395,7 +395,7 @@ export function postingLinks(links: string, max = 8): string[] {
 }
 
 const SEARCH_PAGE = /[?&](q|keywords?|query|sc\.keyword)=|\/search\b|\/jobs-in-|SRCH_|\/jobs\/?(\?|$)|\/q-[\w-]+-jobs/i;
-const JUNIOR = /\b(junior|jr\.?|entry[- ]level|associate|new grad|graduate|intern|trainee|apprentice|i)\b|\b(engineer|developer) (i|1)\b/i;
+const JUNIOR = /\b(junior|jr\.?|entry[- ]level|associate|new grad|graduate|intern|trainee|apprentice)\b|\b(engineer|developer|analyst|associate) (i|1)\b|\b(engineer|developer) i -/i;
 const GENERIC = new Set(['remote', 'junior', 'jobs', 'job', 'developer', 'developers', 'engineer', 'posted', 'last', 'week', 'links', 'link', 'apply', 'give', 'find', 'roles', 'role', 'positions', 'position', 'entry', 'level', 'senior', 'days', 'month']);
 
 /** How well a posting's title fits the request: the skill counts most ("React"), then the level, then remote. */
@@ -416,6 +416,8 @@ export interface PostingCheck {
   level: 'yes' | 'no' | 'unknown';
   place: 'yes' | 'no' | 'unknown';
   fits: boolean;
+  /** Right date and place, level not stated: worth a look. */
+  maybe: boolean;
 }
 
 /**
@@ -434,11 +436,13 @@ export function checkPostings(question: string, pages: ResearchSource[], now = n
     const age = date ? (now.getTime() - new Date(`${date}T12:00:00Z`).getTime()) / 86400e3 : NaN;
     const fresh = !days ? 'yes' : tri(Number.isNaN(age) ? null : age <= days + 0.5);
     const title = (p.job?.title || p.title.replace(/ \(posting\)$/, '')).slice(0, 120);
-    const years = /\b(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2}\s*)?years?\b[^.\n]{0,40}\bexperience/i.exec(t.slice(0, 6000));
-    const level = !junior ? 'yes' : /\b(senior|sr\.?|lead|principal|staff|mid)\b/i.test(title) || (years && Number(years[1]) >= 3) ? 'no' : JUNIOR.test(title) || /\b(entry[- ]level|new grad|recent grad|no experience|0\s*-\s*2 years|1\s*-\s*3 years)\b/i.test(t.slice(0, 6000)) ? 'yes' : 'unknown';
+    // "3+ years of experience", "0–3 years", "Experience: 5+": the lowest number asked for counts.
+    const body = t.slice(0, 6000);
+    const years = /\b(\d{1,2})\s*\+?\s*(?:[-–—to]+\s*\d{1,2}\s*)?(?:years?|yrs?)\b[^.\n]{0,40}\bexperience/i.exec(body) ?? /\bexperience\s*(?:required)?\s*[:\-–]\s*(\d{1,2})\s*\+?/i.exec(body) ?? /\bexperience\b[^.\n]{0,30}?\b(\d{1,2})\s*\+?\s*(?:[-–—to]+\s*\d{1,2}\s*)?(?:years?|yrs?)\b/i.exec(body);
+    const level = !junior ? 'yes' : /\b(senior|sr\.?|lead|principal|staff|mid)\b/i.test(title) || (years && Number(years[1]) >= 3) ? 'no' : JUNIOR.test(title) || /\b(entry[- ]level|new grads?|new graduates?|recent grad(uate)?s?|no experience|early[- ]career|0\s*[-–—to]+\s*[1-3] years|1\s*[-–—to]+\s*[2-3] years)\b/i.test(body) || (years && Number(years[1]) <= 2) ? 'yes' : 'unknown';
     const head = `${title}\n${p.job?.place ?? ''}\n${t.slice(0, 2500)}`;
     const place = remote ? tri(p.job?.remote || /\bremote\b/i.test(head) ? true : null) : city ? tri(head.includes(city) ? true : null) : 'yes';
-    return { title: `${title}${p.job?.company ? ` at ${p.job.company}` : ''}`, url: p.url, date, fresh, level, place, fits: fresh === 'yes' && level === 'yes' && place === 'yes' && postingScore(question, `${title} ${t.slice(0, 1500)}`) > 0 };
+    return { title: `${title}${p.job?.company ? ` at ${p.job.company}` : ''}`, url: p.url, date, fresh, level, place, fits: fresh === 'yes' && level === 'yes' && place === 'yes' && postingScore(question, `${title} ${t.slice(0, 1500)}`) > 0, maybe: fresh === 'yes' && level === 'unknown' && place !== 'no' && postingScore(question, `${title} ${t.slice(0, 1500)}`) > 0 };
   });
 }
 
@@ -608,15 +612,17 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const seen = new Set(readable.map((r) => r.url));
     const ranked = [...new Set(readable.flatMap((r) => (r.links ? postingLinks(r.links, 15) : [])))]
       .filter((l) => !seen.has(l.split(' -> ')[1]) && !SEARCH_PAGE.test(l.split(' -> ')[1]))
-      .map((l) => ({ l, s: postingScore(topic, l.split(' -> ')[0]) }))
+      .map((l) => ({ l, s: postingScore(topic, l.split(' -> ')[0]) + (/\b(entry[- ]level|new grad|junior|associate)\b/i.test(l) && JUNIOR.test(topic) ? 2 : 0) }))
       .filter((x) => x.s > 0)
       .sort((a, b) => b.s - a.s)
       .map((x) => x.l);
     // Up to five postings that actually open, trying the next when one does not load.
     let got = 0;
+    let fits = 0;
     const titles = new Set<string>();
-    for (let i = 0; i < ranked.length && i < 10 && got < 5 && !o.signal.aborted; i += 4) {
-      const opened = await pool(ranked.slice(i, i + Math.min(4, 5 - got)), 4, async (l) => {
+    // Up to ten postings, until three of them fit.
+    for (let i = 0; i < ranked.length && i < 14 && got < 10 && fits < 3 && !o.signal.aborted; i += 4) {
+      const opened = await pool(ranked.slice(i, i + 4), 4, async (l) => {
         const page = await readPageIsolated(l.split(' -> ')[1], o.signal).catch(() => null);
         return page && !isBlockedPage(page) ? { ...page, title: `${l.split(' -> ')[0]} (posting)` } : null;
       });
@@ -629,6 +635,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         o.log('action', `Read: ${page.title.slice(0, 70)}`);
         readable.push(page);
         got++;
+        if (checkPostings(topic, [page])[0].fits) fits++;
       }
     }
   }
@@ -716,12 +723,21 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const checked = checkPostings(topic, used.filter((u) => / \(posting\)$/.test(u.title)));
     const fit = checked.filter((c) => c.fits);
     const line = (c: PostingCheck) => `- [${c.title.replace(/[[\]]/g, '')}](${c.url}): posted ${c.date || 'date not shown'}`;
-    const best = fit.length ? `## Postings that fit\n\nChecked on each posting's own page:\n\n${fit.slice(0, 5).map(line).join('\n')}\n\n` : '';
+    const maybe = checked.filter((c) => c.maybe);
+    const best =
+      (fit.length ? `## Postings that fit\n\nChecked on each posting's own page:\n\n${fit.slice(0, 5).map(line).join('\n')}\n\n` : '') +
+      (maybe.length ? `## Might fit (check the level)\n\nRight date and place; the posting does not say what level it is:\n\n${maybe.slice(0, 5).map(line).join('\n')}\n\n` : '');
+    // Opened postings (by their address or job number, not title) are not listed again as "not opened".
+    const idOf = (u: string) => (/(\d{5,})/.exec(u)?.[1] ?? u.split('?')[0]).toLowerCase();
+    const openedIds = new Set(checked.map((c) => idOf(c.url)));
     const titlesSeen = new Set(checked.map((c) => c.title.toLowerCase()));
-    const others = [...new Set(found)].filter((l) => postingScore(topic, l.split(' -> ')[0]) > 0 && !titlesSeen.has(l.split(' -> ')[0].toLowerCase()) && (titlesSeen.add(l.split(' -> ')[0].toLowerCase()), true));
+    const others = [...new Set(found)].filter((l) => postingScore(topic, l.split(' -> ')[0]) > 0 && !openedIds.has(idOf(l.split(' -> ')[1])) && !titlesSeen.has(l.split(' -> ')[0].toLowerCase()) && (titlesSeen.add(l.split(' -> ')[0].toLowerCase()), true));
     if (others.length) postings = `\n\n## More postings found (not opened)\n\n${others.slice(0, 8).map((l) => `- [${l.split(' -> ')[0].replace(/[[\]]/g, '')}](${l.split(' -> ')[1]})`).join('\n')}`;
     // The model sometimes says "none fit" beside postings code has checked: that line would mislead.
-    if (fit.length) linked = linked.split('\n').filter((l) => !/\bnotes do not (contain|include|list|provide|have) any\b/i.test(l)).join('\n');
+    // The model's own "none fit" verdict is wrong too often beside code's checks: when postings were checked,
+    // its sweeping "do not contain any" lines are dropped and code's lists say what fits.
+    if (checked.length) linked = linked.split('\n').filter((l) => !/\bnotes do not (contain|include|list|provide|have) (any|three|3)\b/i.test(l)).join('\n');
+    if (checked.length && !fit.length && !maybe.length) linked = `None of the ${checked.length} postings opened fit every condition (checked on each posting's own page).\n\n${linked}`;
     linked = best + linked;
   }
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.

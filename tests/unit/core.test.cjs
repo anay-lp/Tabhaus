@@ -846,3 +846,14 @@ test('research: postings are checked for date, level and place in code', () => {
   assert.deepEqual([b.fresh, b.level, b.fits], ['yes', 'no', false]);
   assert.deepEqual([c.fresh, c.fits], ['no', false]);
 });
+
+test('research: level patterns for recent graduates, ranges with dashes and "Experience: 5+"', () => {
+  const now = new Date('2026-12-16T18:00:00Z');
+  const q = 'find 3 entry level data analyst jobs in Chicago posted this week and give me links to the postings';
+  const page = (title, text) => ({ title: `${title} (posting)`, url: `https://x.example/${title.length}`, text: `Chicago, IL. Posted 1 day ago. ${text}` });
+  const [a, b, c, d] = research.checkPostings(q, [page('Data Analyst', 'Recent graduates encouraged to apply.'), page('Business Analyst', '0–3 years of experience.'), page('Data Analyst II', 'Experience: 5+'), page('Data Analyst 26-51', 'Bachelor degree required.')], now);
+  assert.equal(a.level, 'yes');
+  assert.equal(b.level, 'yes');
+  assert.equal(c.level, 'no');
+  assert.deepEqual([d.level, d.maybe], ['unknown', true]);
+});
