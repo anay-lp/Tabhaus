@@ -451,6 +451,16 @@ test('research: live listing pages for dated flights and cars for sale', () => {
   assert.deepEqual(research.priceLines('2024 Cadillac Escalade Luxury\n$55,430\n50,937 mi.\nBMW of Little Rock\nfoo $1\n'), ['2024 Cadillac Escalade Luxury $55,430', 'BMW of Little Rock foo $1']);
 });
 
+test('a listing gets its own page by its price, never a guess', () => {
+  const research = load('researchAgent.js');
+  const links = ['$31,500 -> https://www.cars.com/vehicledetail/1/', '$28,990 -> https://www.cars.com/vehicledetail/2/', '$27,100 -> https://www.cars.com/vehicledetail/3/', '$27,100 -> https://www.cars.com/vehicledetail/4/'];
+  assert.equal(research.listingLink('$28,990, 12,000 mi., Used 2023 Ford F-150 XLT', links), 'https://www.cars.com/vehicledetail/2/');
+  // Two cards at one price: no link rather than the wrong car's.
+  assert.equal(research.listingLink('$27,100, 9,000 mi.', links), '');
+  assert.equal(research.listingLink('$99,999', links), '');
+  assert.equal(research.listingLink('$28,990', undefined), '');
+});
+
 test('human checks are spotted on the page and on the button the agent would press', () => {
   const ctxMod = load('agentContext.js');
   for (const t of ['I am human', "Sorry, we just need to make sure you're not a robot", 'Verify you are human', 'Click the button below to continue shopping', 'Press & Hold', "I'm not a robot", 'Enter the characters you see below'])
@@ -770,6 +780,38 @@ test('jobs: only a search-and-apply goes to LinkedIn; a job on the page or a lis
   for (const p of ['apply to the junior frontend developer job on this page', 'apply to the 3 newest remote junior designer jobs on this board', 'apply to jobs on indeed', 'apply to https://boards.greenhouse.io/acme/jobs/1'])
     assert.equal(e.isLinkedInApplyIntent(p), false, p);
   assert.equal(e.isJobWorkflowIntent('find 3 remote junior React developer jobs posted in the last week and give me the links to apply'), false);
+});
+
+test('research: Autotrader and CarGurus cards are taken apart, cheapest first, right year and model only', () => {
+  const q = 'find the cheapest 2024 Cadillac Escalade that can be shipped to Montana';
+  const at = 'LowestUsed2024 Cadillac EscaladePremium Luxury48K miGreat Price61,753Dealer Fees IncludedSponsored by Park Place Lexus1,055 mi. away(555) 555-0100Check AvailabilityUsed2024 Cadillac EscaladePremium Luxury71K miGreat PricePrice Drop -$1,00054,465Dealer Fees IncludedHudiburg Ford900 mi. awayCheck AvailabilityUsed2024 Cadillac EscaladeLuxury70K miPrice Drop -$78558,000Jackie Cooper900 mi. awayCheck AvailabilityUsed2024 Cadillac Escalade ESVLuxury70K mi50,000Dealer900 mi. awayCheck AvailabilityUsed2023 Cadillac EscaladeLuxury70K mi40,000Dealer900 mi. awayCheck Availability';
+  assert.deepEqual(research.carCards(q, at), [
+    '$54,465, 71K mi, 2024 Cadillac Escalade Premium Luxury, Hudiburg Ford',
+    '$58,000, 70K mi, 2024 Cadillac Escalade Luxury, Jackie Cooper',
+    '$61,753, 48K mi, 2024 Cadillac Escalade Premium Luxury, Park Place Lexus',
+  ]);
+  const cg = 'Save this listing2021 Ford F-150Learn more about this 2021 Ford F-150XLT SuperCrew 4WD57,838 miMiami, FL15 mi awayGood Deal$31,678$30,692Price includes fees$593/mo est.Check availability';
+  assert.deepEqual(research.carCards('find the cheapest 2021 Ford F-150 for sale in Florida', cg), ['$30,692, 57,838 mi, 2021 Ford F-150 XLT SuperCrew 4WD, Miami, FL']);
+  assert.match(research.backupListings(q)[0].url, /autotrader\.com\/cars-for-sale\/all-cars\/2024\/cadillac\/escalade\?/);
+  assert.deepEqual(research.backupListings('cheapest 2021 Ford F-150 for sale in Florida'), []);
+  assert.equal(research.isBlockedPage({ title: 'Autotrader - page unavailable', text: 'x'.repeat(2000) }), true);
+});
+
+test('research: a public company is found by its stock symbol', () => {
+  assert.equal(research.tickerOf('TypePublicTraded asNYSE: FIGIndustrySoftware'), 'FIG');
+  assert.equal(research.tickerOf('Type Private Industry Software'), null);
+});
+
+test('cart: a product of another size or count is not added', () => {
+  const { wrongSize } = load('browserLoop.js');
+  const ask = 'add the cheapest pack of AA batteries on amazon.com to my cart and check out';
+  assert.equal(wrongSize(ask, 'Tenergy 2/3AA 450mAh NiCd Flat Top Rechargeable Battery w/Tabs'), 'size AA');
+  assert.equal(wrongSize(ask, 'Amazon Basics AAA Alkaline Batteries, 36-Pack'), 'size AA');
+  assert.equal(wrongSize(ask, 'Duracell Coppertop AA Batteries, 4 Count'), null);
+  assert.equal(wrongSize('buy a 24 pack of AA batteries', 'Energizer AA Batteries (8 Count)'), 'a 24 pack');
+  assert.equal(wrongSize('buy a 24 pack of AA batteries', 'Energizer AA Batteries, 24-Count'), null);
+  assert.equal(wrongSize('add the blue mug to my cart', 'Blue Mug, 12 oz'), null);
+  assert.equal(wrongSize(ask, ''), null);
 });
 
 test('research: every company in a comparison gets its own search', () => {

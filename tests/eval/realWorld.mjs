@@ -48,6 +48,9 @@ export const TASKS = [
   { id: 'flight-roundtrip', prompt: 'what is the cheapest round trip flight from Seattle to Denver leaving March 5, 2027 and coming back March 8, 2027?' },
   { id: 'car-f150', prompt: 'find the cheapest 2021 Ford F-150 for sale in Florida' },
   { id: 'car-model3', prompt: 'find the cheapest 2023 Tesla Model 3 for sale that can be shipped to Ohio' },
+  { id: 'flight-bos-mia', prompt: 'find the cheapest one-way flight from Boston to Miami on February 14, 2027' },
+  { id: 'car-tacoma', prompt: 'find the cheapest 2022 Toyota Tacoma for sale in Texas' },
+  { id: 'car-tahoe', prompt: 'find the cheapest 2023 Chevy Tahoe for sale that is in Colorado or can be shipped there' },
   // Asked twice to one service: the second answer must come from a fresh search, not the first answer.
   { id: 'repeat', repeat: 2, prompt: 'find the cheapest one-way flight from Boston to Orlando on January 23, 2027' },
   { id: 'vendorform', page: '/vendor-form', prompt: 'fill out my opened accounting form for Apple Inc. using details from the internet. Do not submit it' },
