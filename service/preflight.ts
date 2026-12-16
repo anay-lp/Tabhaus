@@ -110,14 +110,19 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
     const p = parseJobWorkflowPrompt(goal);
     const us = /united states|usa|\bus\b|new york|san francisco/i.test(p.location);
     const canada = /canada|toronto|vancouver|montreal/i.test(p.location);
-    return [
+    const fields: IntakeField[] = [
       ...(profileManager.getProfile().resumePath || opts.hasAttachment ? [] : [{ key: 'profile.resumePath', label: 'Your resume', hint: 'PDF, Word or text. Blank details below are filled in from it.', type: 'file', optional: true } as IntakeField]),
       ...(/^(jobs?|internship)$/i.test(p.keywords) && !knows('job interest') ? [text('memory.job interest', 'What kind of work?', 'e.g. data analyst')] : []),
       ...missingProfile('firstName', 'lastName', 'email', 'phone', 'city'),
       ...(us || !canada ? yesNo('authorizedInUS', 'Authorized to work in the US?') : []),
       ...(canada || !us ? yesNo('authorizedInCanada', 'Authorized to work in Canada?') : []),
       ...yesNo('requireSponsorship', 'Do you need visa sponsorship?'),
-      // Most applications ask these too; asked now (optional) so the form is never filled with a guess.
+    ];
+    // Most applications ask these too: asked (optional) alongside questions that must be asked anyway,
+    // never as a card of their own, so the form is never filled with a guess.
+    if (!fields.some((f) => !f.optional)) return fields;
+    return [
+      ...fields,
       ...(profileManager.getProfile().linkedinUrl || profileManager.getProfile().skipped.includes('profile.linkedinUrl') ? [] : [{ ...text('profile.linkedinUrl', 'LinkedIn profile', 'linkedin.com/in/…', true), format: 'url' as const }]),
       ...(knows('years of experience') ? [] : [text('memory.years of experience', 'Years of experience in this kind of work', 'e.g. 2 years of React', true)]),
     ];
