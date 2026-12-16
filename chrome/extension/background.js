@@ -78,13 +78,16 @@ function setConnected(v) {
 }
 /** A person wants Tabhaus (opened the panel or sent something): start the service if it is not running. */
 let launching = 0;
+// Someone wants Tabhaus while a quiet connection (one that may not start the service) is still being made.
+let wantLaunch = false;
 function wake() {
-  // Already starting it: a second start would race the first.
-  if (connected || (port && Date.now() - launching < 60_000)) return;
+  if (connected) return;
+  // Never replace a connection that is still being made: two at once race at the service, the one it keeps can
+  // be the one being closed, and a task sent in that moment is lost. If this one cannot start the service,
+  // it ends quickly and the next one does (see onDisconnect).
   if (port) {
-    port.disconnect();
-    port = null;
-    failInFlight();
+    wantLaunch = true;
+    return;
   }
   connect(true);
 }
@@ -92,12 +95,16 @@ function wake() {
 let retry = 1000;
 function connect(launch = false) {
   if (port) return;
-  if (launch) launching = Date.now();
+  if (launch) {
+    launching = Date.now();
+    wantLaunch = false;
+  }
   port = chrome.runtime.connectNative('com.agentbrowser.host');
   port.onMessage.addListener((m) => {
     if (m.event === 'ready') {
       retry = 1000;
       launching = 0;
+      wantLaunch = false;
       setConnected(true);
     } else if (m.event) {
       if (m.event === 'reply') inFlight.delete(m.id);
@@ -116,6 +123,8 @@ function connect(launch = false) {
     failInFlight();
     for (const t of attached) chrome.debugger.detach({ tabId: t }).catch(() => {});
     attached.clear();
+    // A quiet connection that ended while someone was waiting: start the service now instead of backing off.
+    if (wantLaunch && Date.now() - launching > 60_000) return void setTimeout(() => connect(true), 0);
     setTimeout(connect, retry);
     retry = Math.min(retry * 2, 15000);
   });
