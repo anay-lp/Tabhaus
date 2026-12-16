@@ -782,8 +782,9 @@ test('research: Autotrader and CarGurus cards are taken apart, cheapest first, r
   ]);
   const cg = 'Save this listing2021 Ford F-150Learn more about this 2021 Ford F-150XLT SuperCrew 4WD57,838 miMiami, FL15 mi awayGood Deal$31,678$30,692Price includes fees$593/mo est.Check availability';
   assert.deepEqual(research.carCards('find the cheapest 2021 Ford F-150 for sale in Florida', cg), ['$30,692, 57,838 mi, 2021 Ford F-150 XLT SuperCrew 4WD, Miami, FL']);
-  assert.match(research.backupListings(q).url, /autotrader\.com\/cars-for-sale\/all-cars\/2024\/cadillac\/escalade\?/);
-  assert.equal(research.backupListings('cheapest 2021 Ford F-150 for sale in Florida'), null);
+  assert.match(research.backupListings(q)[0].url, /autotrader\.com\/cars-for-sale\/all-cars\/2024\/cadillac\/escalade\?/);
+  assert.deepEqual(research.backupListings('cheapest 2021 Ford F-150 for sale in Florida'), []);
+  assert.equal(research.isBlockedPage({ title: 'Autotrader - page unavailable', text: 'x'.repeat(2000) }), true);
 });
 
 test('research: a public company is found by its stock symbol', () => {

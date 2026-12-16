@@ -14,6 +14,8 @@ export interface ResearchSource {
   priceFirst?: boolean;
   /** The page's main links as "text -> address" lines, for questions that want links (job postings). */
   links?: string;
+  /** A public company's value today, read by code: it replaces older valuations in the notes. */
+  worth?: { name: string; fact: string };
   /** Car listings parsed by code, cheapest first. */
   cards?: string[];
   /** A job posting's own structured data, when the page has it. */
@@ -218,17 +220,22 @@ function stateOnly(q: string): string | undefined {
   return /ship|deliver/i.test(q) ? undefined : new RegExp(`\\b(?:in|near|around|located in)\\s+(${Object.keys(STATE_ABBR).join('|')})\\b`, 'i').exec(q)?.[1]?.toLowerCase();
 }
 
-/** Where to look when Cars.com does not load: Autotrader's listings for the whole country, cheapest first. */
-export function backupListings(q: string): SearchHit | null {
+/** Where to look when Cars.com does not load: nationwide listings on Autotrader, then Carvana (which delivers). */
+export function backupListings(q: string): SearchHit[] {
   const car = carAsked(q);
-  // shortcut: Autotrader shows no city, so it cannot answer "in Florida"; add it there if it ever does.
-  if (!car || stateOnly(q)) return null;
-  const model = /^[a-z]-\d+$/i.test(car.name) && car.make === 'ford' ? car.name.replace('-', '') : car.name.replace(/\s+/g, '-');
-  return {
-    title: `Autotrader: ${car.year} ${car.label} ${car.name} for sale nationwide, cheapest first`,
-    url: `https://www.autotrader.com/cars-for-sale/all-cars/${car.year}/${car.make.replace(/_/g, '-')}/${model.toLowerCase()}?searchRadius=0&sortBy=derivedpriceASC`,
-    about: `Live Autotrader listings of ${car.year} ${car.label} ${car.name} for sale anywhere in the US. It names the seller but not the city.`,
-  };
+  // shortcut: neither shows a city, so they cannot answer "in Florida"; add that if one ever does.
+  if (!car || stateOnly(q)) return [];
+  const make = car.make.replace(/_/g, '-');
+  const what = `${car.year} ${car.label} ${car.name}`;
+  const model = car.name.toLowerCase().replace(/\s+/g, '-');
+  return [
+    {
+      title: `Autotrader: ${what} for sale nationwide, cheapest first`,
+      url: `https://www.autotrader.com/cars-for-sale/all-cars/${car.year}/${make}/${make === 'ford' ? model.replace(/^([a-z])-(\d+)$/, '$1$2') : model}?searchRadius=0&sortBy=derivedpriceASC`,
+      about: `Live Autotrader listings of ${what} for sale anywhere in the US. It names the seller but not the city.`,
+    },
+    { title: `Carvana: ${what}`, url: `https://www.carvana.com/cars/${car.year}-${make}-${model}`, about: `Live Carvana listings of ${what}. Carvana delivers to most of the US.` },
+  ];
 }
 
 /**
@@ -526,7 +533,8 @@ export function datedAgo(text: string, now = new Date()): string {
 /** A bot wall or access-denied page instead of the site's content. */
 export function isBlockedPage(page: { title: string; text: string }): boolean {
   return (
-    /^(just a moment|attention required|access denied|are you a robot|robot or human|pardon our interruption|security check)\b/i.test(page.title.trim()) ||
+    /\bpage unavailable$/i.test(page.title.trim()) ||
+    /^(?:\d{3}\s*-\s*)?(just a moment|attention required|access denied|are you a robot|robot or human|pardon our interruption|security check)\b/i.test(page.title.trim()) ||
     (page.text.length < 1500 && (HUMAN_CHECK.test(page.text) || /\b(access (to this page has been )?denied|enable javascript and cookies to continue)\b/i.test(page.text)))
   );
 }
@@ -593,28 +601,35 @@ export function tickerOf(text: string): string | null {
 async function companyPages(name: string, wantsValue: boolean, signal: AbortSignal): Promise<ResearchSource[]> {
   const read = (url: string) => readPageIsolated(url, signal).then((p) => (p && !isBlockedPage(p) ? p : null)).catch(() => null);
   const wiki = (title: string) => `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
-  const found = await searchJson(
+  // "Notion (productivity software)" and "Stripe, LLC" are the company; "Notion Press" is another one.
+  const same = (t: string) => t.toLowerCase().startsWith(name.toLowerCase()) && /^(?:$|\s*\(|,|\.| (?:Inc|LLC|Labs|Corp|Corporation|Company|Technologies|Group)\b)/i.test(t.slice(name.length).replace(/ - Wikipedia$/, ''));
+  const search = () => searchJson(
     `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch=${encodeURIComponent(`${name} company`)}`,
     (j) => j.query.search.map((x: { title: string }) => ({ title: x.title, url: wiki(x.title) })),
     signal
-  ).catch(() => [] as SearchHit[]);
-  const starts = (t: string) => t.toLowerCase().startsWith(name.toLowerCase());
+  ).then((hits) => hits.filter((h) => same(h.title)).map((h) => h.url)).catch(() => [] as string[]);
   const out: ResearchSource[] = [];
   let ticker: string | null = null;
-  for (const url of new Set([wiki(name), ...found.filter((h) => starts(h.title)).map((h) => h.url)])) {
+  // The usual article names first: Wikipedia's search refuses callers that ask often.
+  const urls = [name, `${name} (company)`, `${name}, Inc.`, `${name} (software)`].map(wiki);
+  for (let i = 0; i < urls.length; i++) {
+    const url = urls[i];
     if (signal.aborted) return out;
     const page = await read(url);
     // "Stripe" alone is a list of meanings: only an article with a company's facts counts.
-    const box = page?.text.slice(0, 6000) ?? '';
-    if (!page || !starts(page.title) || !/Founded/.test(box) || !/Headquarters|Key people/.test(box)) continue;
-    ticker = tickerOf(box);
+    if (!page || !same(page.title) || /\brefers? to:?/i.test(page.text.slice(0, 1500)) || !/\b(founded|Inc\.|LLC)/i.test(page.text) || !/headquarter|key people|\bCEO\b/i.test(page.text)) {
+      if (i === 3) urls.push(...(await search()).filter((u) => !urls.includes(u)));
+      continue;
+    }
+    ticker = tickerOf(page.text);
     out.push({ ...page, about: `Wikipedia's article on the company ${name}.` });
     break;
   }
   if (!wantsValue) return out;
   const value = await read(ticker ? `https://stockanalysis.com/stocks/${ticker.toLowerCase()}/market-cap/` : `https://stockanalysis.com/private/${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}/valuation/`);
   if (value && value.title.toLowerCase().includes(name.toLowerCase()) && /\$\s?\d/.test(value.text)) {
-    out.push({ ...value, about: ticker ? `${name} trades publicly: the market cap here is its valuation today.` : `Dated valuations of ${name}, a private company. "Last Confirmed" is the latest confirmed one.` });
+    const now = ticker ? /(?:market cap|net worth) of (\$[\d.,]+ [a-z]+illion) as of ([A-Z][a-z]+ \d{1,2}, \d{4})/.exec(value.text) : null;
+    out.push({ ...value, worth: now ? { name, fact: `${name}'s latest valuation: ${now[1]} (its market value on ${now[2]}; its shares trade publicly)` } : undefined, about: ticker ? `${name} trades publicly: the market cap here is its valuation today.` : `Dated valuations of ${name}, a private company. "Last Confirmed" is the latest confirmed one.` });
   }
   return out;
 }
@@ -693,6 +708,8 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       o.log('warn', `${new URL(hit.url).hostname} showed a human check, so it was skipped`);
       page = null;
     }
+    // A live search without a single price did not load (an error page, an empty shell).
+    if (page && live && !/\$\s?\d/.test(page.text)) page = null;
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
     else if (live) missedLive.push(hit.title.replace(/:\s*/, ' (').replace(/, cheapest first$/, '') + ')');
     return page ? ({ ...page, title: page.title || hit.title, about: live ? hit.about : undefined, priceFirst: live && hit.priceFirst } as ResearchSource) : null;
@@ -700,15 +717,16 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
   // Cars.com often shows a human check: look at Autotrader instead, and read CarGurus results by code too.
-  const backup = missedLive.length ? backupListings(topic) : null;
   let instead = '';
-  if (backup) {
-    const page = await readPageIsolated(backup.url, o.signal, /\d mi\. away/).catch(() => null);
-    if (page && !isBlockedPage(page) && carCards(topic, page.text).length) {
-      o.log('action', `Read: ${backup.title}`);
-      readable.unshift({ ...page, title: backup.title, about: backup.about });
-      instead = ' I checked Autotrader instead.';
-    }
+  for (const b of missedLive.length ? backupListings(topic) : []) {
+    const site = b.title.split(':')[0];
+    if (readable.some((p) => p.url.split('?')[0] === b.url.split('?')[0])) continue;
+    const page = await readPageIsolated(b.url, o.signal, site === 'Autotrader' ? /\d mi\. away/ : /\$\s?\d/).catch(() => null);
+    if (!page || isBlockedPage(page) || !(site === 'Autotrader' ? carCards(topic, page.text).length : /\$\s?\d{2}/.test(page.text) && page.url.split('?')[0] === b.url)) continue;
+    o.log('action', `Read: ${b.title}`);
+    readable.unshift({ ...page, title: b.title, about: b.about });
+    instead = ` I checked ${site} instead.`;
+    break;
   }
   for (const p of readable) if (/\b(autotrader|cargurus)\.com$/.test(new URL(p.url).hostname)) p.cards = carCards(topic, p.text);
   // Companies: facts and today's worth from pages that have them, read first so they are never cut.
@@ -722,14 +740,15 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   for (const [i, name] of each.entries()) {
     const has = (p: { title: string; url: string; text: string }) => `${p.title} ${p.url} ${p.text.slice(0, 3000)}`.toLowerCase().includes(name.toLowerCase());
     const wiki = { title: `${name} - Wikipedia`, url: `https://en.wikipedia.org/wiki/${encodeURIComponent(name.replace(/\s+/g, '_'))}` };
-    // Its own article was already read above.
-    if (readable.some((p) => /wikipedia\.org/.test(p.url) && has(p))) continue;
     // Wikipedia for each compared name (founding year, headquarters, leaders), plus search results if nothing read.
-    const tries = readable.some(has) ? [wiki] : [...(results[i] ?? []).filter((h) => !picked.slice(0, max + 2).some((p) => p.url === h.url)).slice(0, 3), wiki];
+    // A short article can lack the CEO or headquarters, so one other page about the company is read too.
+    const article = readable.some((p) => /wikipedia\.org/.test(p.url) && has(p));
+    const other = readable.some((p) => !/wikipedia\.org|stockanalysis\.com/.test(p.url) && has(p));
+    const tries = [...(other ? [] : (results[i] ?? []).filter((h) => !picked.slice(0, max + 2).some((p) => p.url === h.url)).slice(0, 3)), ...(article ? [] : [wiki])];
     for (const hit of tries) {
       if (o.signal.aborted) break;
       const page = await readPageIsolated(hit.url, o.signal).catch(() => null);
-      if (page && !isBlockedPage(page) && has(page)) {
+      if (page && !isBlockedPage(page) && has(page) && !/\brefers? to:?/i.test(page.text.slice(0, 1500))) {
         o.log('action', `Read: ${page.title.slice(0, 70)}`);
         readable.push(page);
         break;
@@ -811,6 +830,11 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       if (!facts.length && s.about) facts = priceLines(s.text);
       // Listing pages split each car or room over many short lines; small models lose the first ones.
       // The top listings, in the page's own order, always reach the answer.
+      // A public company's old funding rounds lose to its value today, whichever page the model prefers.
+      const aged = sources.filter((x) => x.worth && x !== s).map((x) => x.worth!.name.toLowerCase());
+      facts = s.worth
+        ? [s.worth.fact]
+        : facts.map((f) => (/\b(valuation|valued|funding)\b/i.test(f) && aged.some((n) => `${s.title} ${f}`.toLowerCase().includes(n)) ? f.replace(/\$\s?[\d.,]+\s*(?:[bmt]illion|trillion|[BMT])\b/gi, '(an older figure)') : f));
       if (s.cards?.length) facts = [...s.cards.map((b) => `Listing: ${b}`), ...facts].slice(0, 14);
       if (s.priceFirst) facts = [...listingBlocks(s.text).map((b, j) => `Listing ${j + 1} in the page's order: ${b}`), ...facts].slice(0, 14);
       if (facts.length) {
