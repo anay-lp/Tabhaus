@@ -704,6 +704,10 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         return { status: 'completed', output: await finalAnswer(ctx, d.value, notes, history) };
       }
       case 'search': {
+        if (STAY.test(ctx.prompt)) {
+          fail('the details were already looked up and are in your notes; stay on this form and type them in, leaving out any you do not have');
+          break;
+        }
         const q = d.value.trim() || ctx.prompt;
         ctx.log('action', `Searching the web: "${q}"`);
         await updateAgentHUD(wc, `Searching for "${q}"`, 'Search');
@@ -716,6 +720,10 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         const url = safeHttpUrl(d.value);
         if (!url) {
           fail('only http(s) addresses are allowed');
+          break;
+        }
+        if (STAY.test(ctx.prompt)) {
+          fail('stay on this form: leaving would lose what is typed. Use your notes');
           break;
         }
         if (!mayNavigate(url)) {
@@ -769,6 +777,11 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         }
         if (el.type === 'password') {
           fail('passwords are only filled by the password manager');
+          break;
+        }
+        // A name, email, phone or profile link must come from the user, never be made up ("John Doe").
+        if (inventedPersonal(`${el.label ?? ''} ${el.type ?? ''}`, d.value, `${ctx.prompt}\n${ctx.memory}\n${ctx.notes ?? ''}\n${memory}\n${history.join('\n')}\n${snapshot.textContent}`)) {
+          fail(`"${d.value.slice(0, 40)}" is not one of the user's own details. Never invent personal details: leave this field empty, and say in done which details are missing`);
           break;
         }
         await updateAgentHUD(wc, `Typing into "${label}"`, 'Typing');
@@ -927,3 +940,27 @@ export function searchUrl(query: string): string {
   const template = process.env.AGENT_BROWSER_SEARCH_PAGE || 'https://www.bing.com/search?q=%s';
   return template.replace('%s', encodeURIComponent(query));
 }
+
+/** Personal fields: who the user is and how to reach them. */
+const PERSONAL = /\b(first|last|full|given|family|sur)\s*name\b|^\s*name\b|\byour name\b|\be-?mail\b|\bphone\b|\bmobile\b|\btel\b|\blinkedin\b|\bgithub\b|\bdate of birth\b|\bbirthday\b/i;
+
+/**
+ * True when a value typed into a personal field appears nowhere in what the user gave (the request, saved
+ * details, earlier steps' notes). Search boxes and other fields are not checked.
+ */
+export function inventedPersonal(field: string, value: string, known: string): boolean {
+  const v = value.trim();
+  if (!v || !PERSONAL.test(field) || /\b(search|business|company|vendor|legal|organi[sz]ation|employer|reference|billing|shipping|main|office|support|fax)\b/i.test(field)) return false;
+  const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9@.]/g, '');
+  const k = norm(known);
+  // Every word of a name, the whole email, and the digits of a phone number must be found.
+  if (/\bphone|mobile|\btel\b/i.test(field)) {
+    const digits = v.replace(/\D/g, '');
+    return digits.length > 0 && !known.replace(/\D/g, '').includes(digits.slice(-7));
+  }
+  return v.split(/[\s,]+/).filter((w) => norm(w).length > 1).some((w) => !k.includes(norm(w)));
+}
+
+/** Set by the planner when the details were looked up first: the user's open form must not be left. */
+export const STAY_ON_FORM = 'Stay on this form: do not search or open other pages.';
+const STAY = /Stay on this form: do not search or open other pages\./;

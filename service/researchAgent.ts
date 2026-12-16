@@ -325,6 +325,21 @@ export function listingBlocks(text: string, max = 5): string[] {
   return out;
 }
 
+/** The names in a list the question compares: "these 4 companies: Stripe, Figma, Canva and Notion". At most 6. */
+export function namedItems(question: string): string[] {
+  const first = question.split(/[.?!](?:\s|$)/)[0];
+  const m = /(?::|\b(?:compare|between|research|about|on|of|for))\s+((?:[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,2})(?:\s*,\s*(?:and\s+)?[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,2})*\s*,?\s+(?:and|vs\.?|versus)\s+[A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,2})/.exec(first);
+  if (!m) return [];
+  const names = m[1].split(/\s*,\s*(?:and\s+)?|\s+(?:and|vs\.?|versus)\s+/).map((n) => n.trim()).filter(Boolean);
+  return names.length >= 2 && names.length <= 6 ? names : [];
+}
+
+/** What the question wants to know about each item, as search words: "founded headquarters CEO valuation". */
+function attributesAsked(question: string): string {
+  const after = /\b(?:give|list|include|with|show|find|for each(?: one)?)\b([^.?!]*)/i.exec(question.split(/[.?!]/).slice(1).join('. ') || question)?.[1] ?? '';
+  return keywords(after).filter((w) => !/^(year|each|give|their|them|latest)$/.test(w)).slice(0, 5).join(' ');
+}
+
 /** A bot wall or access-denied page instead of the site's content. */
 export function isBlockedPage(page: { title: string; text: string }): boolean {
   return (
@@ -403,7 +418,12 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   } catch (err) {
     if (o.signal.aborted) throw err;
   }
-  queries = [...new Set([topic.slice(0, 120), ...queries])].slice(0, 4);
+  // "Compare Stripe, Figma, Canva and Notion": each name gets its own search, or the later ones go missing.
+  const each = namedItems(topic);
+  const asked = each.length ? attributesAsked(topic) : '';
+  queries = each.length
+    ? [...each.map((n) => `${n} ${asked}`.trim().slice(0, 100)), ...queries].slice(0, Math.max(4, each.length))
+    : [...new Set([topic.slice(0, 120), ...queries])].slice(0, 4);
 
   o.progress(`Searching ${queries.length} queries in parallel`);
   o.log('action', `Searching: ${queries.map((q) => `"${q}"`).join(', ')}`);
@@ -413,7 +433,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   // Interleave result lists and keep at most two pages per site, for source diversity.
   const picked: SearchHit[] = [];
   const perHost = new Map<string, number>();
-  const max = o.maxSources ?? 6;
+  const max = Math.max(o.maxSources ?? 6, each.length * 2);
   for (let rank = 0; rank < 10 && picked.length < max + 2; rank++) {
     for (const list of results) {
       const hit = list[rank];
@@ -444,7 +464,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       page = null;
     }
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
-    else if (live) missedLive.push(hit.title.split(':')[0]);
+    else if (live) missedLive.push(hit.title.replace(/:\s*/, ' (').replace(/, cheapest first$/, '') + ')');
     return page ? ({ ...page, title: page.title || hit.title, about: live ? hit.about : undefined, priceFirst: live && hit.priceFirst } as ResearchSource) : null;
   });
   if (o.signal.aborted) throw new Error('Aborted');
@@ -504,7 +524,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOW: ${new Date().toString()}\n\nNOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],

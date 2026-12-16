@@ -771,3 +771,29 @@ test('jobs: only a search-and-apply goes to LinkedIn; a job on the page or a lis
     assert.equal(e.isLinkedInApplyIntent(p), false, p);
   assert.equal(e.isJobWorkflowIntent('find 3 remote junior React developer jobs posted in the last week and give me the links to apply'), false);
 });
+
+test('research: every company in a comparison gets its own search', () => {
+  assert.deepEqual(research.namedItems('research these 4 companies and compare them: Stripe, Figma, Canva and Notion. For each give the year founded, headquarters, CEO and latest valuation'), ['Stripe', 'Figma', 'Canva', 'Notion']);
+  assert.deepEqual(research.namedItems('compare Toyota and Honda'), ['Toyota', 'Honda']);
+  assert.deepEqual(research.namedItems('find the cheapest one-way flight from Boston to Orlando on January 23, 2027'), []);
+});
+
+test('forms: personal details are the user\'s own, never invented', () => {
+  const b = load('browserLoop.js');
+  const known = 'Saved details:\nFirst name: Sam\nLast name: Tester\nEmail: sam.tester@example.com\nPhone: 555-0100';
+  assert.equal(b.inventedPersonal('Full name', 'John Doe', known), true);
+  assert.equal(b.inventedPersonal('Email', 'john.doe@example.com', known), true);
+  assert.equal(b.inventedPersonal('Full name', 'Sam Tester', known), false);
+  assert.equal(b.inventedPersonal('Phone', '(555) 0100', known), false);
+  assert.equal(b.inventedPersonal('Legal business name', 'Apple Inc.', known), false);
+  assert.equal(b.inventedPersonal('Main phone', '(408) 996-1010', known), false);
+  const { profileText } = load('profileManager.js');
+  assert.match(profileText({ firstName: 'Sam', lastName: '', fullName: 'Sam', email: '', phone: '', phoneCountryCode: '', city: '', country: '', address: '', postalCode: '', linkedinUrl: '', githubUrl: '', portfolioUrl: '', school: '', degree: '', major: '', graduationYear: '', gpa: '', authorizedInUS: true, authorizedInCanada: null, requireSponsorship: false, skills: [], resumePath: '', skipped: [] }), /^First name: Sam\nFull name: Sam\nAuthorized to work in the US: Yes\nNeeds visa sponsorship: No$/);
+});
+
+test('filling an open form from the web looks things up first and stays on the form', () => {
+  const plan = orch.heuristicPlan('fill out my opened accounting form for Apple Inc. using details from the internet. Do not submit it', false);
+  assert.deepEqual(plan.map((d) => d.agentType), ['research', 'browser']);
+  assert.match(plan[1].input, /Stay on this form/);
+  assert.equal(orch.heuristicPlan('fill in this form with my details', false)?.length ?? 1, 1);
+});

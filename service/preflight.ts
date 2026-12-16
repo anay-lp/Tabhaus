@@ -135,8 +135,8 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
       'planner',
       opts.settings,
       [
-        { role: 'system', content: 'An assistant is about to do a task on a website. List only facts that just the user can know and without which the task cannot be done correctly (for example dates, choices, amounts, names of people). Never ask for passwords, card numbers or codes. Never ask what is already in the request or known. Write each as a short question to the user. If nothing is missing, the only question must be "none".' },
-        { role: 'user', content: `REQUEST: ${goal}\nALREADY KNOWN: ${have.join(', ') || 'nothing'}\n${opts.memory}` },
+        { role: 'system', content: 'An assistant is about to do a task on a website. List only facts that just the user can know and without which the task cannot be done correctly (for example dates, choices, amounts, names of people). Never ask for passwords, card numbers or codes. Never ask what is already in the request or known. Write each as a short question to the user. Facts that can be looked up online are not questions for the user. The page the request is about is already open; never ask for its address or name. If nothing is missing, the only question must be "none".' },
+        { role: 'user', content: `REQUEST: ${goal}\nOPEN PAGE: ${opts.currentUrl || 'none'}\nALREADY KNOWN: ${have.join(', ') || 'nothing'}\n${opts.memory}` },
       ],
       QUESTIONS_SCHEMA,
       { signal: opts.signal, maxTokens: 260, timeoutMs: 30_000 }
