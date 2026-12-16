@@ -823,3 +823,12 @@ test('applications: work authorization and sponsorship are never guessed', () =>
   assert.equal(b.guessedLegal('Will you need visa sponsorship?', 'No', `${none}\nNeeds visa sponsorship: Yes`), true);
   assert.equal(b.guessedLegal('Are you authorized to work in the US?', 'No', `${none}\nAuthorized to work in the US: Yes`), true);
 });
+
+test('research: postings ranked by skill and level; "ago" gets a date', () => {
+  const q = 'find 3 remote junior React developer jobs posted in the last week and give me the links to apply';
+  assert.ok(research.postingScore(q, 'Software Engineer I - React') > research.postingScore(q, 'Junior Salesforce Developer'));
+  assert.equal(research.postingScore(q, 'Junior Python Developer'), 0);
+  assert.ok(research.postingScore(q, 'Junior React Developer') > research.postingScore(q, 'Senior React Developer'));
+  assert.equal(research.datedAgo('posted 15 hours ago', new Date('2026-12-16T18:00:00Z')), 'posted 15 hours ago (2026-12-16)');
+  assert.equal(research.datedAgo('4 days ago', new Date('2026-12-16T18:00:00Z')), '4 days ago (2026-12-12)');
+});

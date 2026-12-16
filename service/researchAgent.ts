@@ -362,6 +362,29 @@ export function postingLinks(links: string, max = 8): string[] {
     .slice(0, max);
 }
 
+const SEARCH_PAGE = /[?&](q|keywords?|query|sc\.keyword)=|\/search\b|\/jobs-in-|SRCH_|\/jobs\/?(\?|$)|\/q-[\w-]+-jobs/i;
+const JUNIOR = /\b(junior|jr\.?|entry[- ]level|associate|new grad|graduate|intern|trainee|apprentice|i)\b|\b(engineer|developer) (i|1)\b/i;
+const GENERIC = new Set(['remote', 'junior', 'jobs', 'job', 'developer', 'developers', 'engineer', 'posted', 'last', 'week', 'links', 'link', 'apply', 'give', 'find', 'roles', 'role', 'positions', 'position', 'entry', 'level', 'senior', 'days', 'month']);
+
+/** How well a posting's title fits the request: the skill counts most ("React"), then the level, then remote. */
+export function postingScore(question: string, title: string): number {
+  const skills = keywords(question).filter((w) => !GENERIC.has(w) && !/^\d+$/.test(w));
+  const t = keywords(title);
+  const skill = skills.filter((w) => t.includes(w) || title.toLowerCase().includes(w)).length;
+  if (skills.length && !skill) return 0;
+  const wantsJunior = JUNIOR.test(question);
+  return skill * 3 + (wantsJunior && JUNIOR.test(title) ? 2 : 0) - (wantsJunior && /\b(senior|sr\.?|lead|principal|staff|mid)\b/i.test(title) ? 3 : 0) + (/remote/i.test(question) && /remote/i.test(title) ? 1 : 0) + (/\b(developer|engineer)\b/i.test(title) ? 1 : 0);
+}
+
+/** "15 hours ago" in page text gains its date, so "posted in the last week" is checked against real dates. */
+export function datedAgo(text: string, now = new Date()): string {
+  const unit: Record<string, number> = { minute: 60e3, hour: 3600e3, day: 86400e3, week: 7 * 86400e3, month: 30 * 86400e3 };
+  return text.replace(/\b(\d{1,3}|an?|one)\+?\s*(minute|hour|day|week|month)s?\s+ago\b/gi, (m, n: string, u: string) => {
+    const k = /^(an?|one)$/i.test(n) ? 1 : Number(n);
+    return `${m} (${new Date(now.getTime() - k * unit[u.toLowerCase()]).toISOString().slice(0, 10)})`;
+  }).replace(/\b(just posted|today)\b/gi, (m) => `${m} (${now.toISOString().slice(0, 10)})`);
+}
+
 /** A bot wall or access-denied page instead of the site's content. */
 export function isBlockedPage(page: { title: string; text: string }): boolean {
   return (
@@ -516,18 +539,22 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   // pages rarely show dates or levels, so the best-matching postings are opened and read themselves.
   const wantsLinks = /\b(links?|urls?|apply|postings?|jobs?|listings?)\b/i.test(topic);
   if (wantsLinks) {
-    const words = keywords(topic);
-    const score = (l: string) => keywords(l.split(' -> ')[0]).filter((w) => words.includes(w)).length;
     const seen = new Set(readable.map((r) => r.url));
-    const top = [...new Set(readable.flatMap((r) => (r.links ? postingLinks(r.links, 12) : [])))]
-      .filter((l) => !seen.has(l.split(' -> ')[1]))
-      .sort((a, b) => score(b) - score(a))
-      .slice(0, 5);
-    const opened = await pool(top, 4, async (l) => {
-      const page = await readPageIsolated(l.split(' -> ')[1], o.signal).catch(() => null);
-      return page && !isBlockedPage(page) ? { ...page, title: `${l.split(' -> ')[0]} (posting)` } : null;
-    });
-    for (const page of opened) if (page) (o.log('action', `Read: ${page.title.slice(0, 70)}`), readable.push(page));
+    const ranked = [...new Set(readable.flatMap((r) => (r.links ? postingLinks(r.links, 15) : [])))]
+      .filter((l) => !seen.has(l.split(' -> ')[1]) && !SEARCH_PAGE.test(l.split(' -> ')[1]))
+      .map((l) => ({ l, s: postingScore(topic, l.split(' -> ')[0]) }))
+      .filter((x) => x.s > 0)
+      .sort((a, b) => b.s - a.s)
+      .map((x) => x.l);
+    // Up to five postings that actually open, trying the next when one does not load.
+    let got = 0;
+    for (let i = 0; i < ranked.length && i < 10 && got < 5 && !o.signal.aborted; i += 4) {
+      const opened = await pool(ranked.slice(i, i + Math.min(4, 5 - got)), 4, async (l) => {
+        const page = await readPageIsolated(l.split(' -> ')[1], o.signal).catch(() => null);
+        return page && !isBlockedPage(page) ? { ...page, title: `${l.split(' -> ')[0]} (posting)` } : null;
+      });
+      for (const page of opened) if (page) (o.log('action', `Read: ${page.title.slice(0, 70)}`), readable.push(page), got++);
+    }
   }
   const relevant = readable.filter((p) => onTopic(topic, p) || !!p.about || / \(posting\)$/.test(p.title));
   // Every compared name keeps a page among the sources, even past the usual count.
@@ -546,7 +573,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         o.settings,
         [
           { role: 'system', content: `List facts from the page that are about the topic of the question, even if they answer only part of it. Copy numbers, names and dates exactly. For a price, say what it is for: the date, the item or route, the seller and where it is. A small dollar figure right under a listing's price is a price drop, not the price. When the question wants links, copy each item's address exactly from LINKS ON THE PAGE. If the page is about something else, the only item must be "none". ${UNTRUSTED_NOTE}` },
-          { role: 'user', content: `QUESTION: ${topic}\n\nPAGE: ${s.title}${s.about ? `\nTHIS PAGE IS: ${s.about}` : ''}\n${s.text.slice(0, wantsLinks ? 6000 : 8000)}${wantsLinks && s.links ? `\n\nLINKS ON THE PAGE (text -> address):\n${s.links.slice(0, 5000)}` : ''}` },
+          { role: 'user', content: `QUESTION: ${topic}\n\nPAGE: ${s.title}${s.about ? `\nTHIS PAGE IS: ${s.about}` : ''}\n${datedAgo(s.text).slice(0, wantsLinks ? 6000 : 8000)}${wantsLinks && s.links ? `\n\nLINKS ON THE PAGE (text -> address):\n${s.links.slice(0, 5000)}` : ''}` },
         ],
         {
           type: 'object',
@@ -555,7 +582,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         { signal: o.signal, maxTokens: 900 }
       );
       // A live search's own date and year count as on the page, though it may show only "Sat, Jan 2".
-      let facts = groundedFacts(n.facts, `${s.text}${s.about ? `\n${s.about}` : ''}${wantsLinks && s.links ? `\n${s.links}` : ''}`);
+      let facts = groundedFacts(n.facts, `${datedAgo(s.text)}${s.about ? `\n${s.about}` : ''}${wantsLinks && s.links ? `\n${s.links}` : ''}`);
       // Small models drop addresses when taking notes: postings found on the page are added by code.
       if (wantsLinks && s.links) facts = [...facts, ...postingLinks(s.links).map((l) => `Posting: ${l}`)].slice(0, 16);
       // A live listing that the model could not summarize still has its prices: pass those lines on as they are.
@@ -587,7 +614,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. A page marked "(posting)" is the job or listing itself: trust its date, level and location over a search page's, and put postings that meet every condition first, each with its link. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. "Posted in the last week" means dated within 7 days before NOW; dates in brackets after "ago" are worked out for you. A page marked "(posting)" is the job or listing itself: trust its date, level and location over a search page's, and put postings that meet every condition first, each with its link. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOW: ${new Date().toString()}\n\nNOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],
@@ -603,7 +630,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const found = used.flatMap((u) => (u.links ? postingLinks(u.links) : []));
     const allowed = new Set([...used.map((u) => u.url), ...found.map((l) => l.split(' -> ')[1]), ...used.flatMap((u) => (u.links ?? '').split('\n').map((l) => l.split(' -> ')[1]).filter(Boolean))]);
     linked = linked
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (allowed.has(u) ? m : t))
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (allowed.has(u) && !/^https?:\/\/[^/]+\/?$/.test(u) ? m : t))
       .replace(/(?<![(<])https?:\/\/[^\s)\]]+/g, (u) => (allowed.has(u) ? u : '(link not copied correctly)'));
     if (found.length) postings = `\n\n## Postings found\n\n${[...new Set(found)].slice(0, 10).map((l) => `- [${l.split(' -> ')[0].replace(/[[\]]/g, '')}](${l.split(' -> ')[1]})`).join('\n')}`;
   }

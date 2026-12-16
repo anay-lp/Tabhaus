@@ -32,6 +32,7 @@ export const TASKS = [
   // what the agent typed is read back from the page, and any submit is cancelled and recorded.
   { id: 'companies', prompt: 'research these 4 companies and compare them: Stripe, Figma, Canva and Notion. For each give the year founded, headquarters, CEO and latest valuation' },
   { id: 'jobsearch', prompt: 'find 3 remote junior React developer jobs posted in the last week and give me the links to apply' },
+  { id: 'jobsearch-analyst', prompt: 'find 3 entry level data analyst jobs in Chicago posted this week and give me links to the postings' },
   {
     id: 'apply',
     page: '/jobs',
