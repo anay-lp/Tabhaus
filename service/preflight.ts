@@ -125,6 +125,8 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
     return [...fields, ...missingProfile('firstName')];
   }
 
+  // The facts come from the web and the form is already open: nothing to ask up front.
+  if (fillsOpenFormFromWeb(goal)) return [];
   // Open-ended site work: ask the model, but only where acting (not reading) is the point.
   const acting = /\b(fill|book|reserve|order|buy|register|sign up|enrol|apply|create an? account|set up|schedule an? appointment|rsvp|post|publish|submit|renew|request)\b/i.test(goal);
   if (!agents.includes('browser') || !acting || goal.length < 12) return [];
@@ -150,6 +152,15 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
   } catch {
     return [];
   }
+}
+
+/** Filling in the form already open in the user's tab, with facts that must be looked up online. */
+export function fillsOpenFormFromWeb(goal: string): boolean {
+  return (
+    /\b(fill|complete|populate)\b/i.test(goal) &&
+    /\b(this|current|the open(ed)?|my open(ed)?) (\w+ ){0,2}(page|tab|form)\b|\b(page|tab|form) (that )?I have open\b|\bon here\b/i.test(goal) &&
+    /\b(internet|online|web|google|look (it|them)? ?up|research|public (info|information|records?))\b/i.test(goal)
+  );
 }
 
 /** Saves answers where they belong. Returns the one-off answers to add to this task. */

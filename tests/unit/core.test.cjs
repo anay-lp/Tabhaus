@@ -787,6 +787,8 @@ test('forms: personal details are the user\'s own, never invented', () => {
   assert.equal(b.inventedPersonal('Phone', '(555) 0100', known), false);
   assert.equal(b.inventedPersonal('Legal business name', 'Apple Inc.', known), false);
   assert.equal(b.inventedPersonal('Main phone', '(408) 996-1010', known), false);
+  assert.equal(b.inventedPersonal('Years of React experience', '2', known), true);
+  assert.equal(b.inventedPersonal('Years of React experience', '2', `${known}\nI have 2 years of React`), false);
   const { profileText } = load('profileManager.js');
   assert.match(profileText({ firstName: 'Sam', lastName: '', fullName: 'Sam', email: '', phone: '', phoneCountryCode: '', city: '', country: '', address: '', postalCode: '', linkedinUrl: '', githubUrl: '', portfolioUrl: '', school: '', degree: '', major: '', graduationYear: '', gpa: '', authorizedInUS: true, authorizedInCanada: null, requireSponsorship: false, skills: [], resumePath: '', skipped: [] }), /^First name: Sam\nFull name: Sam\nAuthorized to work in the US: Yes\nNeeds visa sponsorship: No$/);
 });

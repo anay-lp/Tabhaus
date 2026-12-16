@@ -942,7 +942,7 @@ export function searchUrl(query: string): string {
 }
 
 /** Personal fields: who the user is and how to reach them. */
-const PERSONAL = /\b(first|last|full|given|family|sur)\s*name\b|^\s*name\b|\byour name\b|\be-?mail\b|\bphone\b|\bmobile\b|\btel\b|\blinkedin\b|\bgithub\b|\bdate of birth\b|\bbirthday\b/i;
+const PERSONAL = /\b(first|last|full|given|family|sur)\s*name\b|^\s*name\b|\byour name\b|\be-?mail\b|\bphone\b|\bmobile\b|\btel\b|\blinkedin\b|\bgithub\b|\bdate of birth\b|\bbirthday\b|\byears? of (\w+ )?experience\b|\bexperience \(years\)/i;
 
 /**
  * True when a value typed into a personal field appears nowhere in what the user gave (the request, saved
@@ -953,6 +953,8 @@ export function inventedPersonal(field: string, value: string, known: string): b
   if (!v || !PERSONAL.test(field) || /\b(search|business|company|vendor|legal|organi[sz]ation|employer|reference|billing|shipping|main|office|support|fax)\b/i.test(field)) return false;
   const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9@.]/g, '');
   const k = norm(known);
+  // A claim about the user (years of experience) must be a number they gave.
+  if (/experience/i.test(field)) return !new RegExp(`\\b${v.replace(/[^\d.]/g, '') || 'x'}\\s*\\+?\\s*(years?|yrs?)\\b`, 'i').test(known);
   // Every word of a name, the whole email, and the digits of a phone number must be found.
   if (/\bphone|mobile|\btel\b/i.test(field)) {
     const digits = v.replace(/\D/g, '');

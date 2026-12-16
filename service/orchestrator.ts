@@ -1,4 +1,5 @@
 import { STAY_ON_FORM } from './browserLoop';
+import { fillsOpenFormFromWeb } from './preflight';
 import type { WebContents } from './webContents';
 import {
   AgentEngine,
@@ -228,15 +229,6 @@ export async function resolveReference(
   if (r?.clear && r.request.trim().length > 8) return { goal: r.request.trim(), question: '' };
   const q = r?.question?.trim() ?? '';
   return onPage ? { goal, question: '' } : { goal: '', question: /\?$/.test(q) && q.length > 12 ? q : clarifyingQuestion(goal) };
-}
-
-/** Filling in the form already open in the user's tab, with facts that must be looked up online. */
-export function fillsOpenFormFromWeb(goal: string): boolean {
-  return (
-    /\b(fill|complete|populate)\b/i.test(goal) &&
-    /\b(this|current|the open(ed)?|my open(ed)?) (\w+ ){0,2}(page|tab|form)\b|\b(page|tab|form) (that )?I have open\b|\bon here\b/i.test(goal) &&
-    /\b(internet|online|web|google|look (it|them)? ?up|research|public (info|information|records?))\b/i.test(goal)
-  );
 }
 
 /** True when the wording alone settles which agent fits. Everything else goes to the planner model. */

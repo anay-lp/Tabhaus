@@ -176,7 +176,12 @@ async function run(app, task, timeout = 15 * 60_000) {
       const text = (await card.innerText()).slice(0, 2000);
       const intake = (await card.getAttribute('aria-label')) === 'I need your answer to start';
       cards.push({ at: Math.round((Date.now() - started) / 1000), intake, text });
-      if (intake && (task.reply || task.answers)) {
+      const allOptional = intake && (await card.$$eval('label[for]', (ls) => ls.every((l) => /Optional$/.test(l.textContent.trim()))));
+      if (intake && !task.reply && !task.answers && allOptional) {
+        // Only optional questions: start without answers, as a person who skips them would.
+        cards.at(-1).note = 'Optional questions skipped';
+        await win.click('[data-testid="approval-card"] footer button:first-child').catch(() => {});
+      } else if (intake && (task.reply || task.answers)) {
         // Every question on the card gets its own answer; one it has no answer for is left for the run to show.
         const fields = await card.$$eval('label[for]', (ls) => ls.map((l) => ({ id: l.htmlFor, label: l.textContent.replace(/Optional$/, '').trim() })));
         const unanswered = [];
