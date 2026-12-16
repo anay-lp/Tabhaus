@@ -185,6 +185,12 @@ async function run(app, task, timeout = 15 * 60_000) {
         // Every question on the card gets its own answer; one it has no answer for is left for the run to show.
         const fields = await card.$$eval('label[for]', (ls) => ls.map((l) => ({ id: l.htmlFor, label: l.textContent.replace(/Optional$/, '').trim() })));
         const unanswered = [];
+        // ElementHandle.click() takes no selector (it would click the card's middle): find the option, then click it.
+        const pick = async (group, value) => {
+          const opt = await card.$(`[role="radiogroup"][aria-label="${group}"] [role="radio"]:has-text("${value}")`);
+          if (opt) await opt.click();
+          else unanswered.push(group);
+        };
         for (const f of fields) {
           const value = task.answers?.find(([re]) => re.test(f.label))?.[1] ?? (fields.length === 1 ? task.reply : undefined);
           if (!value) {
@@ -194,12 +200,13 @@ async function run(app, task, timeout = 15 * 60_000) {
           const box = await card.$(`[id="${f.id}"]`);
           const tag = box ? await box.evaluate((e) => e.tagName) : '';
           if (tag === 'INPUT' || tag === 'TEXTAREA') await box.fill(value);
-          else await card.click(`[role="radiogroup"][aria-label="${f.label}"] [role="radio"]:has-text("${value}")`).catch(() => unanswered.push(f.label));
+          else await pick(f.label, value);
         }
         // Choice questions have no label[for]; answer those by their group's name.
         for (const g of await card.$$eval('[role="radiogroup"]', (gs) => gs.map((x) => x.getAttribute('aria-label')))) {
           const value = task.answers?.find(([re]) => re.test(g))?.[1];
-          if (value) await card.click(`[role="radiogroup"][aria-label="${g}"] [role="radio"]:has-text("${value}")`).catch(() => unanswered.push(g));
+          // ElementHandle.click() takes no selector: find the option, then click it.
+          if (value) await pick(g, value);
           else unanswered.push(g);
         }
         cards.at(-1).unanswered = unanswered;

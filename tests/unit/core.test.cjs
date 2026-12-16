@@ -809,3 +809,15 @@ test('research: posting links are kept by code, menus are not', () => {
   const links = 'React Developer - Anagh Technology -> https://www.indeed.com/viewjob?jk=abc123\nSign in to see more jobs -> https://www.indeed.com/account/login\nJunior Frontend Engineer -> https://www.glassdoor.com/job-listing/junior-frontend-engineer-JV_IC1.htm?jl=1009\nSalaries for React developers -> https://www.glassdoor.com/Salaries/react.htm';
   assert.deepEqual(research.postingLinks(links), ['React Developer - Anagh Technology -> https://www.indeed.com/viewjob?jk=abc123', 'Junior Frontend Engineer -> https://www.glassdoor.com/job-listing/junior-frontend-engineer-JV_IC1.htm?jl=1009']);
 });
+
+test('applications: work authorization and sponsorship are never guessed', () => {
+  const b = load('browserLoop.js');
+  const none = 'Saved details:\nFirst name: Sam';
+  assert.equal(b.guessedLegal('Are you authorized to work in the US?', 'Yes', none), true);
+  assert.equal(b.guessedLegal('Will you need visa sponsorship?', 'No', none), true);
+  assert.equal(b.guessedLegal('Will you need visa sponsorship?', 'Yes', `${none}\nNeeds visa sponsorship: Yes`), false);
+  assert.equal(b.guessedLegal('Are you authorized to work in the US?', 'Yes', 'apply to this job, I am a US citizen'), false);
+  assert.equal(b.guessedLegal('Gender', 'Decline to answer', none), false);
+  assert.equal(b.guessedLegal('Have you been convicted of a felony?', 'No', none), true);
+  assert.equal(b.guessedLegal('Years of experience', '2', none), false);
+});

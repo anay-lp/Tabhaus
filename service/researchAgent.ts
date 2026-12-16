@@ -580,7 +580,19 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   );
   const body = ensureCitations(cleanCitations(draft.replace(/\n#+\s*(sources|references)\b[\s\S]*$/i, '').trim(), used.length), notes);
   const list = used.map((s, i) => `${i + 1}. [${s.title.replace(/[[\]]/g, '').slice(0, 110)}](${s.url})`).join('\n');
+  // Links: the model retypes addresses and gets digits wrong, so only addresses copied from a page survive,
+  // and the postings found are listed by code with their own titles.
+  let linked = body;
+  let postings = '';
+  if (wantsLinks) {
+    const found = used.flatMap((u) => (u.links ? postingLinks(u.links) : []));
+    const allowed = new Set([...used.map((u) => u.url), ...found.map((l) => l.split(' -> ')[1]), ...used.flatMap((u) => (u.links ?? '').split('\n').map((l) => l.split(' -> ')[1]).filter(Boolean))]);
+    linked = linked
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (allowed.has(u) ? m : t))
+      .replace(/(?<![(<])https?:\/\/[^\s)\]]+/g, (u) => (allowed.has(u) ? u : '(link not copied correctly)'));
+    if (found.length) postings = `\n\n## Postings found\n\n${[...new Set(found)].slice(0, 10).map((l) => `- [${l.split(' -> ')[0].replace(/[[\]]/g, '')}](${l.split(' -> ')[1]})`).join('\n')}`;
+  }
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
   const missed = missedLive.length ? `\n\n**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load), so this may not be the cheapest available.` : '';
-  return { output: `${body}${missed}\n\n## Sources\n\n${list}`, sources: used };
+  return { output: `${linked}${postings}${missed}\n\n## Sources\n\n${list}`, sources: used };
 }

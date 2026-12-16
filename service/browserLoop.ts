@@ -792,7 +792,8 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           break;
         }
         actions++;
-        if (d.action === 'type_and_enter') {
+        // Enter in a multi-line box adds a line or sends the form: never use it to "finish" an answer.
+        if (d.action === 'type_and_enter' && el.tag !== 'textarea') {
           if (!(await gate(ctx, byId(el.id), 'enter', label))) {
             return cancelled(ctx);
           }
@@ -810,6 +811,13 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         if (answersAreGraded(snapshot.url)) {
           fail('this is graded homework: explain it to the user instead of choosing answers');
           break;
+        }
+        {
+          const field = shown.find((e) => e.id === d.target);
+          if (guessedLegal(`${field?.label ?? ''} ${field?.context ?? ''}`, d.value, `${ctx.prompt}\n${ctx.memory}`)) {
+            fail(`the user has not answered "${(field?.label ?? '').slice(0, 60)}". Never answer work authorization, sponsorship or other legal questions for them: leave it, and say in done that they must answer it`);
+            break;
+          }
         }
         await visualSpotlightElement(wc, byId(d.target), `Select ${d.value.slice(0, 20)}`);
         const ok = await safeExecute<boolean>(
@@ -863,6 +871,10 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           await ctx.navigate(url);
           actions++;
           history.push(`Step ${step}: opened the embedded frame "${label}" (${url})`);
+          break;
+        }
+        if ((el.type === 'radio' || el.type === 'checkbox') && guessedLegal(`${el.context ?? ''} ${el.label ?? ''}`, el.label ?? '', `${ctx.prompt}\n${ctx.memory}`)) {
+          fail('the user has not answered this legal question (work authorization, sponsorship, background). Leave it, and say in done that they must answer it');
           break;
         }
         // A human check is the user's to answer, never the agent's, whatever the page or the model says.
@@ -970,3 +982,17 @@ export function inventedPersonal(field: string, value: string, known: string): b
 /** Set by the planner when the details were looked up first: the user's open form must not be left. */
 export const STAY_ON_FORM = 'Stay on this form: do not search or open other pages.';
 const STAY = /Stay on this form: do not search or open other pages\./;
+
+/** Questions with legal weight on applications. Only the user answers these. */
+const LEGAL = /\b(authori[sz](ed|ation)|eligib(le|ility) to work|legally (able|permitted|allowed)|right to work|sponsor(ship)?|visa|citizen(ship)?|security clearance|convicted|criminal|felony|veteran|disability|gender|race|ethnicit|hispanic|latino)\b/i;
+
+/** True when a choice on a legal question is not backed by the user's own answer. "Decline to answer" is always fine. */
+export function guessedLegal(field: string, value: string, known: string): boolean {
+  if (!LEGAL.test(field) || /\b(decline|prefer not|don'?t wish|do not wish|choose not)\b/i.test(value) || /^\s*(choose|select|--)/i.test(value)) return false;
+  // Backed by the saved answer, or by the user saying it themselves ("I don't need sponsorship").
+  const k = known.replace(/never answer[^\n]*/gi, '');
+  if (/sponsor|visa/i.test(field)) return !/Needs visa sponsorship: (Yes|No)|\b(sponsor|visa)/i.test(k);
+  if (/canada/i.test(field)) return !/Authorized to work in Canada: (Yes|No)|\bcanad\w*\b.*\b(citizen|authori[sz]ed|permanent resident|work permit)|\b(citizen|authori[sz]ed|permanent resident|work permit)\b.*\bcanad/i.test(k);
+  if (/authori[sz]|eligib|legally|right to work/i.test(field)) return !/Authorized to work in the US: (Yes|No)|\b(authori[sz]ed to work|us citizen|u\.s\. citizen|green card|permanent resident)\b/i.test(k);
+  return true;
+}
