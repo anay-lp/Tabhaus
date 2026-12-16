@@ -256,6 +256,9 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
             const links = Array.from((document.querySelector('main, [role="main"], #content') || document.body).querySelectorAll('a[href]'))
               .map((a) => [(a.innerText || a.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim(), a.href])
               .filter(([t, h]) => t.length >= 12 && t.length <= 140 && /^https?:/.test(h) && !seen.has(h) && seen.add(h))
+              // Postings and listings (deep paths, ids) before menus and footers.
+              .map((l) => [l, (/\\/(jobs?|job-listing|viewjob|postings?|listings?|vehicledetail|rc\\/clk|item|product|p)\\b|[?&](jk|jobid|id)=|\\d{5,}/i.test(l[1]) ? 2 : 0) + (new URL(l[1]).pathname.split('/').filter(Boolean).length >= 2 ? 1 : 0)])
+              .sort((a, b) => b[1] - a[1]).map(([l]) => l)
               .slice(0, 40).map(([t, h]) => t + ' -> ' + h.split('#')[0].slice(0, 200)).join('\\n');
             return { title: document.title, text: lines.join('\\n').slice(0, 12000), links };
           })()`,
@@ -455,6 +458,13 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       picked.push(hit);
     }
   }
+  // Every compared name gets at least one page of its own, or it ends up with no facts.
+  each.forEach((name, i) => {
+    const own = (h: SearchHit) => `${h.title} ${h.url}`.toLowerCase().includes(name.toLowerCase());
+    if (picked.some(own)) return;
+    const hit = results[i]?.find((h) => own(h) && !picked.some((p) => p.url === h.url)) ?? results[i]?.find((h) => !picked.some((p) => p.url === h.url));
+    if (hit) picked.splice(Math.min(i * 2, picked.length), 0, hit);
+  });
   // Live listings for the exact request go first: they are the only pages that can answer it for that date.
   const direct = directSources(topic);
   // A search result on the same live site (an undated Google Hotels page) would pass its prices off as the asked date's.
@@ -498,11 +508,11 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         o.settings,
         [
           { role: 'system', content: `List facts from the page that are about the topic of the question, even if they answer only part of it. Copy numbers, names and dates exactly. For a price, say what it is for: the date, the item or route, the seller and where it is. A small dollar figure right under a listing's price is a price drop, not the price. When the question wants links, copy each item's address exactly from LINKS ON THE PAGE. If the page is about something else, the only item must be "none". ${UNTRUSTED_NOTE}` },
-          { role: 'user', content: `QUESTION: ${topic}\n\nPAGE: ${s.title}${s.about ? `\nTHIS PAGE IS: ${s.about}` : ''}\n${s.text.slice(0, wantsLinks ? 6000 : 8000)}${wantsLinks && s.links ? `\n\nLINKS ON THE PAGE (text -> address):\n${s.links.slice(0, 3000)}` : ''}` },
+          { role: 'user', content: `QUESTION: ${topic}\n\nPAGE: ${s.title}${s.about ? `\nTHIS PAGE IS: ${s.about}` : ''}\n${s.text.slice(0, wantsLinks ? 6000 : 8000)}${wantsLinks && s.links ? `\n\nLINKS ON THE PAGE (text -> address):\n${s.links.slice(0, 5000)}` : ''}` },
         ],
         {
           type: 'object',
-          properties: { facts: { type: 'array', items: { type: 'string', maxLength: 300 }, minItems: 1, maxItems: 10 } },
+          properties: { facts: { type: 'array', items: { type: 'string', maxLength: wantsLinks ? 450 : 300 }, minItems: 1, maxItems: 10 } },
         },
         { signal: o.signal, maxTokens: 900 }
       );

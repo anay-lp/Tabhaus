@@ -650,7 +650,7 @@ export class ComputerOrchestrator {
       }
 
       await memoryManager.learnFrom(goal).catch(() => []);
-      const memory = await memoryManager.getRelevantContext(goal, 6).catch(() => '');
+      let memory = await memoryManager.getRelevantContext(goal, 6).catch(() => '');
       if (memory) this.log('info', `Using saved memory:\n${memory}`);
 
       // A direct reminder needs no agent at all.
@@ -678,6 +678,8 @@ export class ComputerOrchestrator {
         if (signal.aborted) return finish('stopped', 'Stopped.');
         if (!isApproved(res)) return finish('failed', this.background ? `Needs details first: ${fields.map((f) => f.label).join(', ')}` : 'Cancelled before starting. Nothing was done.');
         const extra = await saveAnswers(fields, (res as { values?: Record<string, unknown> }).values ?? {});
+        // Answers saved to memory ("2 years of React") must reach this task, not only the next one.
+        memory = await memoryManager.getRelevantContext(goal, 8).catch(() => memory);
         if (extra) {
           for (const t of plan.tasks) t.input += `\n\nDetails from the user:\n${extra}`;
         }
