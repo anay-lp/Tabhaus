@@ -175,7 +175,17 @@ async function mac() {
   fs.symlinkSync('/Applications', path.join(root, 'Applications'));
   const dmg = path.join(OUT, `Tabhaus-${version}-mac-${arch}.dmg`);
   rm(dmg);
-  run('hdiutil', ['create', '-volname', 'Tabhaus', '-srcfolder', root, '-ov', '-format', 'UDZO', dmg]);
+  // hdiutil on CI runners sometimes fails with "Resource busy" (Spotlight or a lingering mount): wait and retry.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      run('hdiutil', ['create', '-volname', 'Tabhaus', '-srcfolder', root, '-ov', '-format', 'UDZO', dmg]);
+      break;
+    } catch (err) {
+      if (attempt >= 4) throw err;
+      console.log(`hdiutil failed (attempt ${attempt}), retrying in ${attempt * 5}s`);
+      execFileSync('sleep', [String(attempt * 5)]);
+    }
+  }
   return [dmg];
 }
 
