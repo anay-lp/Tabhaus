@@ -18,6 +18,8 @@ export interface ResearchSource {
   worth?: { name: string; fact: string };
   /** Car listings parsed by code, cheapest first. */
   cards?: string[];
+  /** Each listing card's price and its own page, as "$12,345 -> address", read from the page's links. */
+  listingLinks?: string[];
   /** A job posting's own structured data, when the page has it. */
   job?: JobInfo;
 }
@@ -332,7 +334,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       await Promise.race([tab.loadURL(url), sleep(14_000, signal)]);
       if (tab.isDestroyed()) return null;
       const grab = () =>
-        safeExecute<{ title: string; text: string; links: string; job: string }>(
+        safeExecute<{ title: string; text: string; links: string; job: string; cardLinks: string[] }>(
           tab,
           `(() => {
             const root = (document.querySelector('article, main, [role="main"], #content') || document.body).cloneNode(true);
@@ -358,7 +360,24 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
                 break;
               } catch {}
             }
-            return { title: document.title, text: lines.join('\\n').slice(0, 12000), links, job };
+            // A listing card's own page: its link, with the price shown on the card around it.
+            const cardSeen = new Set();
+            const cardPrice = /\\$\\s?\\d{1,3}(,\\d{3})+(?!\\s*\\/\\s*mo)/;
+            const cardLinks = Array.from(document.querySelectorAll('a[href]'))
+              .filter((a) => /\\/(vehicledetail|vehicle|vdp|listing|listings|inventory)\\/[^?#]*\\d{4,}|[?&#](listing|listingId|vin)=\\w{4,}/i.test(a.href))
+              .map((a) => {
+                const href = a.href.replace(/#(?!listing=).*$/, '').slice(0, 300);
+                if (cardSeen.has(href)) return '';
+                let c = a;
+                for (let k = 0; k < 8 && c.parentElement && !cardPrice.test(c.innerText || ''); k++) c = c.parentElement;
+                const m = cardPrice.exec(c.innerText || '');
+                if (!m) return '';
+                cardSeen.add(href);
+                return m[0].replace(/\\s/g, '') + ' -> ' + href;
+              })
+              .filter(Boolean)
+              .slice(0, 60);
+            return { title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks };
           })()`,
           4000
         );
@@ -384,7 +403,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       })();
       // The posting's own data goes first in its text, where the notes and the date check can see it.
       const head = job ? `Posting data: ${job.title}${job.company ? ` at ${job.company}` : ''}${job.datePosted ? `, posted ${job.datePosted}` : ''}${job.remote ? ', remote' : ''}${job.place ? `, ${job.place}` : ''}${job.experience ? `, experience: ${job.experience}` : ''}\n` : '';
-      return { title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job };
+      return { title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')) };
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -444,6 +463,14 @@ export function listingBlocks(text: string, max = 5): string[] {
     i = j - 1;
   }
   return out;
+}
+
+/** A listing's own page, found by its price among the page's listing cards: "" when none or several prices match. */
+export function listingLink(block: string, links: string[] | undefined): string {
+  const price = /\$\s?(\d{1,3}(?:,\d{3})+)/.exec(block)?.[1];
+  if (!price || !links?.length) return '';
+  const hits = [...new Set(links.filter((l) => l.split(' -> ')[0] === `$${price}`).map((l) => l.split(' -> ')[1]))];
+  return hits.length === 1 ? hits[0] : '';
 }
 
 /** The names in a list the question compares: "these 4 companies: Stripe, Figma, Canva and Notion". At most 6. */
@@ -835,8 +862,9 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       facts = s.worth
         ? [s.worth.fact]
         : facts.map((f) => (/\b(valuation|valued|funding)\b/i.test(f) && aged.some((n) => `${s.title} ${f}`.toLowerCase().includes(n)) ? f.replace(/\$\s?[\d.,]+\s*(?:[bmt]illion|trillion|[BMT])\b/gi, '(an older figure)') : f));
-      if (s.cards?.length) facts = [...s.cards.map((b) => `Listing: ${b}`), ...facts].slice(0, 14);
-      if (s.priceFirst) facts = [...listingBlocks(s.text).map((b, j) => `Listing ${j + 1} in the page's order: ${b}`), ...facts].slice(0, 14);
+      const withLink = (b: string) => (listingLink(b, s.listingLinks) ? `${b}, link ${listingLink(b, s.listingLinks)}` : b);
+      if (s.cards?.length) facts = [...s.cards.map((b) => `Listing: ${withLink(b)}`), ...facts].slice(0, 14);
+      if (s.priceFirst) facts = [...listingBlocks(s.text).map((b, j) => `Listing ${j + 1} in the page's order: ${withLink(b)}`), ...facts].slice(0, 14);
       if (facts.length) {
         used.push(s);
         notes.push(`[${used.length}] ${s.title}${s.about ? `\n(${s.about})` : ''}\n${facts.map((f) => `- ${f}`).join('\n')}`);
@@ -861,7 +889,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. "Posted in the last week" means dated within 7 days before NOW; dates in brackets after "ago" are worked out for you. A posting whose "Checked by code" line says yes for time, level and place fits the request: list it first, with its link. A page marked "(posting)" is the job or listing itself: trust its date, level and location over a search page's, and put postings that meet every condition first, each with its link. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. For a company whose shares trade publicly, its latest valuation is today's market cap, not an old funding round. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. "Posted in the last week" means dated within 7 days before NOW; dates in brackets after "ago" are worked out for you. A posting whose "Checked by code" line says yes for time, level and place fits the request: list it first, with its link. A page marked "(posting)" is the job or listing itself: trust its date, level and location over a search page's, and put postings that meet every condition first, each with its link. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. For a company whose shares trade publicly, its latest valuation is today's market cap, not an old funding round. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. When a listing in the notes has a link, give it as a markdown link beside that listing. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOW: ${new Date().toString()}\n\nNOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],
@@ -873,9 +901,17 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   // and the postings found are listed by code with their own titles.
   let linked = body;
   let postings = '';
+  const listingUrls = used.flatMap((u) => (u.listingLinks ?? []).map((l) => l.split(' -> ')[1]));
+  if (!wantsLinks) {
+    // Listing links in the notes: only addresses copied exactly from a page survive.
+    const allowed = new Set([...used.map((u) => u.url), ...listingUrls]);
+    linked = linked
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (allowed.has(u) ? m : t))
+      .replace(/(?<![(<])https?:\/\/[^\s)\]]+/g, (u) => (allowed.has(u) ? u : ''));
+  }
   if (wantsLinks) {
     const found = used.flatMap((u) => (u.links ? postingLinks(u.links) : []));
-    const allowed = new Set([...used.map((u) => u.url), ...found.map((l) => l.split(' -> ')[1]), ...used.flatMap((u) => (u.links ?? '').split('\n').map((l) => l.split(' -> ')[1]).filter(Boolean))]);
+    const allowed = new Set([...used.map((u) => u.url), ...listingUrls, ...found.map((l) => l.split(' -> ')[1]), ...used.flatMap((u) => (u.links ?? '').split('\n').map((l) => l.split(' -> ')[1]).filter(Boolean))]);
     linked = linked
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (allowed.has(u) && !/^https?:\/\/[^/]+\/?$/.test(u) ? m : t))
       .replace(/(?<![(<])https?:\/\/[^\s)\]]+/g, (u) => (allowed.has(u) ? u : '(link not copied correctly)'));
@@ -908,7 +944,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   }
   // The cheapest live listing is stated by code: the model has passed over it for a dearer one it liked better.
   let cheapest = '';
-  const listed = used.flatMap((u) => (u.cards ?? (u.priceFirst ? listingBlocks(u.text) : [])).map((b) => ({ b, site: u.title.split(':')[0] })));
+  const listed = used.flatMap((u) => (u.cards ?? (u.priceFirst ? listingBlocks(u.text) : [])).map((b) => ({ b, site: u.title.split(':')[0], link: listingLink(b, u.listingLinks) || u.url })));
   const priceOf = (t: string) => Number(/\$\s?([\d,]+)/.exec(t)?.[1]?.replace(/,/g, '') ?? NaN);
   const inState = stateOnly(topic);
   const local = inState ? listed.filter((x) => new RegExp(`,\\s*${STATE_ABBR[inState]}\\b`).test(x.b)) : listed;
@@ -916,7 +952,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const low = local.reduce((a, c) => (priceOf(c.b) < priceOf(a.b) ? c : a));
     const first = priceOf(linked);
     if (!Number.isNaN(priceOf(low.b)) && (Number.isNaN(first) || priceOf(low.b) < first)) {
-      cheapest = `**Cheapest listing found (${/cargurus/i.test(low.site) ? 'CarGurus' : low.site.replace(/^.*\bCars\.com.*/, 'Cars.com')}):** ${low.b}.${/ship|deliver/i.test(topic) ? ' Shipping to you is not confirmed on the listing; ask the dealer.' : ''}\n\n`;
+      cheapest = `**Cheapest listing found (${/cargurus/i.test(low.site) ? 'CarGurus' : low.site.replace(/^.*\bCars\.com.*/, 'Cars.com')}):** ${low.b}. [View this listing](${low.link}).${/ship|deliver/i.test(topic) ? ' Shipping to you is not confirmed on the listing; ask the dealer.' : ''}\n\n`;
     }
   }
   linked = cheapest + linked;

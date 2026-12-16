@@ -451,6 +451,16 @@ test('research: live listing pages for dated flights and cars for sale', () => {
   assert.deepEqual(research.priceLines('2024 Cadillac Escalade Luxury\n$55,430\n50,937 mi.\nBMW of Little Rock\nfoo $1\n'), ['2024 Cadillac Escalade Luxury $55,430', 'BMW of Little Rock foo $1']);
 });
 
+test('a listing gets its own page by its price, never a guess', () => {
+  const research = load('researchAgent.js');
+  const links = ['$31,500 -> https://www.cars.com/vehicledetail/1/', '$28,990 -> https://www.cars.com/vehicledetail/2/', '$27,100 -> https://www.cars.com/vehicledetail/3/', '$27,100 -> https://www.cars.com/vehicledetail/4/'];
+  assert.equal(research.listingLink('$28,990, 12,000 mi., Used 2023 Ford F-150 XLT', links), 'https://www.cars.com/vehicledetail/2/');
+  // Two cards at one price: no link rather than the wrong car's.
+  assert.equal(research.listingLink('$27,100, 9,000 mi.', links), '');
+  assert.equal(research.listingLink('$99,999', links), '');
+  assert.equal(research.listingLink('$28,990', undefined), '');
+});
+
 test('human checks are spotted on the page and on the button the agent would press', () => {
   const ctxMod = load('agentContext.js');
   for (const t of ['I am human', "Sorry, we just need to make sure you're not a robot", 'Verify you are human', 'Click the button below to continue shopping', 'Press & Hold', "I'm not a robot", 'Enter the characters you see below'])
