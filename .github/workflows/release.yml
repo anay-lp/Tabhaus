@@ -75,8 +75,12 @@ jobs:
           cp Tabhaus-*-linux-x64.tar.gz Tabhaus-linux-x64.tar.gz
           cp Tabhaus-*-linux-amd64.deb Tabhaus-linux-amd64.deb
           ls -l
-      - name: Create a draft release
+      - name: Create a draft release, or add the files to the release if it was already made by hand
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Tabhaus $GITHUB_REF_NAME" --notes "Download the file for your computer: Tabhaus-Setup (Windows), the arm64 .dmg (Mac with Apple silicon) or x64 .dmg (Intel Mac), or the .deb or .tar.gz (Linux). Then follow the setup page that opens in your browser."
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Tabhaus $GITHUB_REF_NAME" --notes "Download the file for your computer: Tabhaus-Setup (Windows), the arm64 .dmg (Mac with Apple silicon) or x64 .dmg (Intel Mac), or the .deb or .tar.gz (Linux). Then follow the setup page that opens in your browser."
+          fi
