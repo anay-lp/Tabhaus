@@ -33,7 +33,7 @@ Issues labelled [`good first issue`](https://github.com/anay-lp/tabhaus/labels/g
 
 ## Releasing
 
-Push a version tag from `main` (`git tag v0.1.3 && git push origin v0.1.3`). The Installers workflow builds the Windows, Mac and Linux installers with `scripts/package.mjs`, names them after the tag (for example `Tabhaus-Setup-0.1.3.exe`), adds copies with fixed names (`Tabhaus-Setup.exe`, `Tabhaus-mac-arm64.dmg`, …) that the README's download links point to, and puts them all on a draft release that you publish by hand. It takes about 10 minutes. The README's download link points to the latest release that is not marked pre-release, so leave "Set as a pre-release" unticked for a release people should download.
+Push a version tag from `main` (`git tag v0.1.3 && git push origin v0.1.3`). The Installers workflow builds the Windows, Mac and Linux installers with `scripts/package.mjs`, names them after the tag (for example `Tabhaus-Setup-0.1.3.exe`), adds copies with fixed names (`Tabhaus-Setup.exe`, `Tabhaus-mac-arm64.dmg`, …) that the README's download links point to, and puts them all on a draft release that you publish by hand. It takes 10 to 40 minutes (Mac runners can queue); wait until the draft has all its files before publishing. If you made the release by hand first, the workflow adds the files to it instead. The README's download link points to the latest release that is not marked pre-release, so leave "Set as a pre-release" unticked for a release people should download.
 
 ## Security
 
