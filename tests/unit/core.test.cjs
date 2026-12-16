@@ -772,6 +772,25 @@ test('jobs: only a search-and-apply goes to LinkedIn; a job on the page or a lis
   assert.equal(e.isJobWorkflowIntent('find 3 remote junior React developer jobs posted in the last week and give me the links to apply'), false);
 });
 
+test('research: Autotrader and CarGurus cards are taken apart, cheapest first, right year and model only', () => {
+  const q = 'find the cheapest 2024 Cadillac Escalade that can be shipped to Montana';
+  const at = 'LowestUsed2024 Cadillac EscaladePremium Luxury48K miGreat Price61,753Dealer Fees IncludedSponsored by Park Place Lexus1,055 mi. away(555) 555-0100Check AvailabilityUsed2024 Cadillac EscaladePremium Luxury71K miGreat PricePrice Drop -$1,00054,465Dealer Fees IncludedHudiburg Ford900 mi. awayCheck AvailabilityUsed2024 Cadillac EscaladeLuxury70K miPrice Drop -$78558,000Jackie Cooper900 mi. awayCheck AvailabilityUsed2024 Cadillac Escalade ESVLuxury70K mi50,000Dealer900 mi. awayCheck AvailabilityUsed2023 Cadillac EscaladeLuxury70K mi40,000Dealer900 mi. awayCheck Availability';
+  assert.deepEqual(research.carCards(q, at), [
+    '$54,465, 71K mi, 2024 Cadillac Escalade Premium Luxury, Hudiburg Ford',
+    '$58,000, 70K mi, 2024 Cadillac Escalade Luxury, Jackie Cooper',
+    '$61,753, 48K mi, 2024 Cadillac Escalade Premium Luxury, Park Place Lexus',
+  ]);
+  const cg = 'Save this listing2021 Ford F-150Learn more about this 2021 Ford F-150XLT SuperCrew 4WD57,838 miMiami, FL15 mi awayGood Deal$31,678$30,692Price includes fees$593/mo est.Check availability';
+  assert.deepEqual(research.carCards('find the cheapest 2021 Ford F-150 for sale in Florida', cg), ['$30,692, 57,838 mi, 2021 Ford F-150 XLT SuperCrew 4WD, Miami, FL']);
+  assert.match(research.backupListings(q).url, /autotrader\.com\/cars-for-sale\/all-cars\/2024\/cadillac\/escalade\?/);
+  assert.equal(research.backupListings('cheapest 2021 Ford F-150 for sale in Florida'), null);
+});
+
+test('research: a public company is found by its stock symbol', () => {
+  assert.equal(research.tickerOf('TypePublicTraded asNYSE: FIGIndustrySoftware'), 'FIG');
+  assert.equal(research.tickerOf('Type Private Industry Software'), null);
+});
+
 test('research: every company in a comparison gets its own search', () => {
   assert.deepEqual(research.namedItems('research these 4 companies and compare them: Stripe, Figma, Canva and Notion. For each give the year founded, headquarters, CEO and latest valuation'), ['Stripe', 'Figma', 'Canva', 'Notion']);
   assert.deepEqual(research.namedItems('compare Toyota and Honda'), ['Toyota', 'Honda']);

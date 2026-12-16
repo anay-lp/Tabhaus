@@ -14,6 +14,8 @@ export interface ResearchSource {
   priceFirst?: boolean;
   /** The page's main links as "text -> address" lines, for questions that want links (job postings). */
   links?: string;
+  /** Car listings parsed by code, cheapest first. */
+  cards?: string[];
   /** A job posting's own structured data, when the page has it. */
   job?: JobInfo;
 }
@@ -189,6 +191,76 @@ const STATE_ZIP: Record<string, [string, number]> = {
 
 const STATE_ABBR: Record<string, string> = {alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA', colorado: 'CO', connecticut: 'CT', delaware: 'DE', florida: 'FL', georgia: 'GA', hawaii: 'HI', idaho: 'ID', illinois: 'IL', indiana: 'IN', iowa: 'IA', kansas: 'KS', kentucky: 'KY', louisiana: 'LA', maine: 'ME', maryland: 'MD', massachusetts: 'MA', michigan: 'MI', minnesota: 'MN', mississippi: 'MS', missouri: 'MO', montana: 'MT', nebraska: 'NE', nevada: 'NV', 'new hampshire': 'NH', 'new jersey': 'NJ', 'new mexico': 'NM', 'new york': 'NY', 'north carolina': 'NC', 'north dakota': 'ND', ohio: 'OH', oklahoma: 'OK', oregon: 'OR', pennsylvania: 'PA', 'rhode island': 'RI', 'south carolina': 'SC', 'south dakota': 'SD', tennessee: 'TN', texas: 'TX', utah: 'UT', vermont: 'VT', virginia: 'VA', washington: 'WA', 'west virginia': 'WV', wisconsin: 'WI', wyoming: 'WY'};
 
+interface Car {
+  year: string;
+  /** As the question spells it ("Chevy"). */
+  label: string;
+  /** As listing sites spell it ("chevrolet"). */
+  make: string;
+  name: string;
+}
+
+/** The car a question wants to buy: "cheapest 2024 Cadillac Escalade". */
+function carAsked(q: string): Car | null {
+  const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)(?:\\s+([a-z0-9][a-z0-9-]*))?`, 'i').exec(q);
+  if (!car || !LISTINGS.test(q)) return null;
+  const make = { chevy: 'chevrolet', vw: 'volkswagen', mercedes: 'mercedes-benz' }[car[2].toLowerCase()] ?? car[2].toLowerCase().replace(/\s+/g, '_');
+  // Two-word models ("Model 3", "Grand Cherokee", "Silverado 1500"); Cars.com writes spaces and hyphens as "_".
+  const first = car[3].toLowerCase();
+  const second = car[4]?.toLowerCase();
+  const two = second && !/^(in|at|on|to|for|or|near|of|by|and|with|from|that|under|over)$/.test(second) &&
+    (/^(model|grand|range|santa|crown|town|land|grand)$/.test(first) || /^(\d{1,4}|[a-z]\d{0,2}|hd)$/.test(second));
+  return { year: car[1], label: car[2], make, name: two ? `${car[3]} ${car[4]}` : car[3] };
+}
+
+/** "For sale in Florida" (not shipped there): only listings in that state count. */
+function stateOnly(q: string): string | undefined {
+  return /ship|deliver/i.test(q) ? undefined : new RegExp(`\\b(?:in|near|around|located in)\\s+(${Object.keys(STATE_ABBR).join('|')})\\b`, 'i').exec(q)?.[1]?.toLowerCase();
+}
+
+/** Where to look when Cars.com does not load: Autotrader's listings for the whole country, cheapest first. */
+export function backupListings(q: string): SearchHit | null {
+  const car = carAsked(q);
+  // shortcut: Autotrader shows no city, so it cannot answer "in Florida"; add it there if it ever does.
+  if (!car || stateOnly(q)) return null;
+  const model = /^[a-z]-\d+$/i.test(car.name) && car.make === 'ford' ? car.name.replace('-', '') : car.name.replace(/\s+/g, '-');
+  return {
+    title: `Autotrader: ${car.year} ${car.label} ${car.name} for sale nationwide, cheapest first`,
+    url: `https://www.autotrader.com/cars-for-sale/all-cars/${car.year}/${car.make.replace(/_/g, '-')}/${model.toLowerCase()}?searchRadius=0&sortBy=derivedpriceASC`,
+    about: `Live Autotrader listings of ${car.year} ${car.label} ${car.name} for sale anywhere in the US. It names the seller but not the city.`,
+  };
+}
+
+/**
+ * Autotrader and CarGurus run each car's details together ("Used2024 Cadillac EscaladeLuxury39K mi55,972Dealer
+ * Fees IncludedBuddy Chevrolet"). Takes them apart, keeps only the asked year and model, cheapest first.
+ */
+export function carCards(question: string, text: string, max = 5): string[] {
+  const car = carAsked(question);
+  if (!car) return [];
+  const make = car.make.replace(/[_-]/g, '[\\s-]');
+  const name = car.name.replace(/[^a-z0-9]+/gi, '').split('').join('[\\s-]?');
+  const title = new RegExp(`${car.year} ${make} ${name}`, 'i');
+  const found = new Map<string, number>();
+  for (const card of text.split(/check availability/i)) {
+    // CarGurus names the car several times in a card; the last one is followed by its details.
+    const at = card.split(title).pop()!;
+    // "Escalade ESV" is another model; a trim follows the name with no space.
+    if (at === card || /^\s+(?:ESV|EXT|IQL?|[A-Z][a-z]+ (?:ESV|EXT))\b/.test(at)) continue;
+    const m = /^(.{0,60}?)\s*(\d{1,3}K|\d{1,3}(?:,\d{3})?)\s*mi(?!\.)([\s\S]*)$/.exec(at);
+    if (!m) continue;
+    const rest = m[3].replace(/Price Drop\s*-\$(?:\d{1,3},\d{3}|\d{1,3}(?=\d{2,3},\d{3}))/i, ' ');
+    const gurus = /\$(\d{1,3},\d{3})\s*Price includes/i.exec(rest);
+    const price = gurus ?? /(?<![\d,$])(\d{1,3},\d{3})(?!\s*mi\b)/.exec(rest);
+    if (!price) continue;
+    const place = /^\s*([A-Z][A-Za-z.' -]+, [A-Z]{2})(?![A-Za-z])/.exec(rest)?.[1];
+    const seller = gurus ? '' : /^(?:Dealer Fees Included|No Additional Dealer Fees)?(?:Sponsored by )?(.{2,60}?)[\d,]+ mi\. away/.exec(rest.slice(price.index + price[0].length))?.[1];
+    const line = [`$${price[1]}`, `${m[2]} mi`, `${car.year} ${car.label} ${car.name} ${m[1].trim()}`.trim(), seller?.trim(), place].filter(Boolean).join(', ');
+    found.set(line, Number(price[1].replace(',', '')));
+  }
+  return [...found].sort((x, y) => x[1] - y[1]).slice(0, max).map(([l]) => l);
+}
+
 /**
  * Live listing pages for questions that articles cannot answer: a flight on a given day, or a car of a given
  * year for sale. Fare roundups and "cheap flights from $49" pages are about other dates; the search itself is not.
@@ -216,21 +288,15 @@ export function directSources(question: string): SearchHit[] {
       about: `Live Google Hotels results for ${hotel[1]}, checking in ${checkIn} and out ${out}. Every nightly price on it is for those dates.`,
     });
   }
-  const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)(?:\\s+([a-z0-9][a-z0-9-]*))?`, 'i').exec(q);
-  if (car && LISTINGS.test(q)) {
-    const make = { chevy: 'chevrolet', vw: 'volkswagen', mercedes: 'mercedes-benz' }[car[2].toLowerCase()] ?? car[2].toLowerCase().replace(/\s+/g, '_');
-    // Two-word models ("Model 3", "Grand Cherokee", "Silverado 1500"); Cars.com writes spaces and hyphens as "_".
-    const first = car[3].toLowerCase();
-    const second = car[4]?.toLowerCase();
-    const two = second && !/^(in|at|on|to|for|or|near|of|by|and|with|from|that|under|over)$/.test(second) &&
-      (/^(model|grand|range|santa|crown|town|land|grand)$/.test(first) || /^(\d{1,4}|[a-z]\d{0,2}|hd)$/.test(second));
-    const name = two ? `${car[3]} ${car[4]}` : car[3];
+  const car = carAsked(q);
+  if (car) {
+    const { make, name } = car;
     const model = `${make}-${name.toLowerCase().replace(/[\s-]+/g, '_')}`;
-    const base = `https://www.cars.com/shopping/results/?makes[]=${encodeURIComponent(make)}&models[]=${encodeURIComponent(model)}&year_min=${car[1]}&year_max=${car[1]}&stock_type=all&sort=list_price`;
+    const base = `https://www.cars.com/shopping/results/?makes[]=${encodeURIComponent(make)}&models[]=${encodeURIComponent(model)}&year_min=${car.year}&year_max=${car.year}&stock_type=all&sort=list_price`;
     hits.push({
-      title: `Cars.com: ${car[1]} ${car[2]} ${name} for sale nationwide, cheapest first`,
+      title: `Cars.com: ${car.year} ${car.label} ${name} for sale nationwide, cheapest first`,
       url: `${base}&maximum_distance=all`,
-      about: `Live Cars.com listings of ${car[1]} ${car[2]} ${name} for sale anywhere in the US, cheapest first. Every listing on it is that year and model.`,
+      about: `Live Cars.com listings of ${car.year} ${car.label} ${name} for sale anywhere in the US, cheapest first. Every listing on it is that year and model.`,
       priceFirst: true,
     });
     // "In Florida" (and not "shipped to Florida"): also the listings near that state, since the cheapest
@@ -239,9 +305,9 @@ export function directSources(question: string): SearchHit[] {
     if (state) {
       const st = state[1].toLowerCase();
       hits.push({
-        title: `Cars.com: ${car[1]} ${car[2]} ${name} near ${state[1]}, cheapest first`,
+        title: `Cars.com: ${car.year} ${car.label} ${name} near ${state[1]}, cheapest first`,
         url: `${base}&zip=${STATE_ZIP[st][0]}&maximum_distance=${STATE_ZIP[st][1]}`,
-        about: `Live Cars.com listings of ${car[1]} ${car[2]} ${name} within ${STATE_ZIP[st][1]} miles of the middle of ${state[1]}, cheapest first. Some may be just over the state line: check each listing's city and state.`,
+        about: `Live Cars.com listings of ${car.year} ${car.label} ${name} within ${STATE_ZIP[st][1]} miles of the middle of ${state[1]}, cheapest first. Some may be just over the state line: check each listing's city and state.`,
         priceFirst: true,
       });
     }
@@ -513,6 +579,46 @@ export function stripQuestion(goal: string): string {
     .trim();
 }
 
+const COMPANY = /\b(founded|founders?|headquarter(?:s|ed)?|ceo|valuations?|market (?:cap|value)|employees)\b/i;
+
+/** The stock symbol in a Wikipedia company box: "Traded asNYSE: FIGIndustry" gives "FIG". */
+export function tickerOf(text: string): string | null {
+  return /Traded as[\s\S]{0,40}?(?:NYSE|Nasdaq)\s*:?\s*([A-Z]{1,5})(?=[A-Z][a-z]|[^A-Za-z]|$)/.exec(text.slice(0, 8000))?.[1] ?? null;
+}
+
+/**
+ * A company's own pages: its Wikipedia article (founding year, headquarters, CEO) and, when its worth is
+ * asked, today's market value or the latest dated private valuation. Search results alone often miss one.
+ */
+async function companyPages(name: string, wantsValue: boolean, signal: AbortSignal): Promise<ResearchSource[]> {
+  const read = (url: string) => readPageIsolated(url, signal).then((p) => (p && !isBlockedPage(p) ? p : null)).catch(() => null);
+  const wiki = (title: string) => `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
+  const found = await searchJson(
+    `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch=${encodeURIComponent(`${name} company`)}`,
+    (j) => j.query.search.map((x: { title: string }) => ({ title: x.title, url: wiki(x.title) })),
+    signal
+  ).catch(() => [] as SearchHit[]);
+  const starts = (t: string) => t.toLowerCase().startsWith(name.toLowerCase());
+  const out: ResearchSource[] = [];
+  let ticker: string | null = null;
+  for (const url of new Set([wiki(name), ...found.filter((h) => starts(h.title)).map((h) => h.url)])) {
+    if (signal.aborted) return out;
+    const page = await read(url);
+    // "Stripe" alone is a list of meanings: only an article with a company's facts counts.
+    const box = page?.text.slice(0, 6000) ?? '';
+    if (!page || !starts(page.title) || !/Founded/.test(box) || !/Headquarters|Key people/.test(box)) continue;
+    ticker = tickerOf(box);
+    out.push({ ...page, about: `Wikipedia's article on the company ${name}.` });
+    break;
+  }
+  if (!wantsValue) return out;
+  const value = await read(ticker ? `https://stockanalysis.com/stocks/${ticker.toLowerCase()}/market-cap/` : `https://stockanalysis.com/private/${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}/valuation/`);
+  if (value && value.title.toLowerCase().includes(name.toLowerCase()) && /\$\s?\d/.test(value.text)) {
+    out.push({ ...value, about: ticker ? `${name} trades publicly: the market cap here is its valuation today.` : `Dated valuations of ${name}, a private company. "Last Confirmed" is the latest confirmed one.` });
+  }
+  return out;
+}
+
 export async function runResearch(goal: string, o: ResearchOptions): Promise<{ output: string; sources: ResearchSource[] }> {
   const topic = stripQuestion(goal) || goal;
   o.progress('Planning searches');
@@ -593,6 +699,25 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   });
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
+  // Cars.com often shows a human check: look at Autotrader instead, and read CarGurus results by code too.
+  const backup = missedLive.length ? backupListings(topic) : null;
+  let instead = '';
+  if (backup) {
+    const page = await readPageIsolated(backup.url, o.signal, /\d mi\. away/).catch(() => null);
+    if (page && !isBlockedPage(page) && carCards(topic, page.text).length) {
+      o.log('action', `Read: ${backup.title}`);
+      readable.unshift({ ...page, title: backup.title, about: backup.about });
+      instead = ' I checked Autotrader instead.';
+    }
+  }
+  for (const p of readable) if (/\b(autotrader|cargurus)\.com$/.test(new URL(p.url).hostname)) p.cards = carCards(topic, p.text);
+  // Companies: facts and today's worth from pages that have them, read first so they are never cut.
+  if (each.length && COMPANY.test(topic)) {
+    const own = (await pool(each, 4, (name) => companyPages(name, /\b(valuations?|market (?:cap|value)|worth)\b/i.test(topic), o.signal))).flat();
+    for (const p of own) o.log('action', `Read: ${p.title.slice(0, 70)}`);
+    const urls = new Set(own.map((p) => p.url));
+    readable.splice(0, readable.length, ...own, ...readable.filter((p) => !urls.has(p.url)));
+  }
   // A compared name whose page was blocked or empty: open its next search results until one reads.
   for (const [i, name] of each.entries()) {
     const has = (p: { title: string; url: string; text: string }) => `${p.title} ${p.url} ${p.text.slice(0, 3000)}`.toLowerCase().includes(name.toLowerCase());
@@ -647,7 +772,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   // Every opened posting stays (code checks them all); other pages keep the usual limit.
   const isPosting = (p: ResearchSource) => / \(posting\)$/.test(p.title);
   const pool_ = relevant.length ? relevant : readable;
-  const sources = [...pool_.filter((p) => !isPosting(p)).slice(0, max + each.length), ...pool_.filter(isPosting)];
+  const sources = [...pool_.filter((p) => !isPosting(p)).slice(0, max + each.length * 2), ...pool_.filter(isPosting)];
   if (!sources.length) throw new Error('Found results, but none of the pages could be read.');
 
   const notes: string[] = [];
@@ -683,6 +808,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       if (!facts.length && s.about) facts = priceLines(s.text);
       // Listing pages split each car or room over many short lines; small models lose the first ones.
       // The top listings, in the page's own order, always reach the answer.
+      if (s.cards?.length) facts = [...s.cards.map((b) => `Listing: ${b}`), ...facts].slice(0, 14);
       if (s.priceFirst) facts = [...listingBlocks(s.text).map((b, j) => `Listing ${j + 1} in the page's order: ${b}`), ...facts].slice(0, 14);
       if (facts.length) {
         used.push(s);
@@ -708,7 +834,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. "Posted in the last week" means dated within 7 days before NOW; dates in brackets after "ago" are worked out for you. A posting whose "Checked by code" line says yes for time, level and place fits the request: list it first, with its link. A page marked "(posting)" is the job or listing itself: trust its date, level and location over a search page's, and put postings that meet every condition first, each with its link. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. "Posted in the last week" means dated within 7 days before NOW; dates in brackets after "ago" are worked out for you. A posting whose "Checked by code" line says yes for time, level and place fits the request: list it first, with its link. A page marked "(posting)" is the job or listing itself: trust its date, level and location over a search page's, and put postings that meet every condition first, each with its link. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. For a company whose shares trade publicly, its latest valuation is today's market cap, not an old funding round. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOW: ${new Date().toString()}\n\nNOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],
@@ -748,20 +874,19 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   }
   // The cheapest live listing is stated by code: the model has passed over it for a dearer one it liked better.
   let cheapest = '';
-  const listed = used.filter((u) => u.priceFirst).flatMap((u) => listingBlocks(u.text).map((b) => ({ b, site: u.title.split(':')[0] })));
+  const listed = used.flatMap((u) => (u.cards ?? (u.priceFirst ? listingBlocks(u.text) : [])).map((b) => ({ b, site: u.title.split(':')[0] })));
   const priceOf = (t: string) => Number(/\$\s?([\d,]+)/.exec(t)?.[1]?.replace(/,/g, '') ?? NaN);
-  // "For sale in Florida" (not shipped there): only listings in that state count.
-  const inState = !/ship|deliver/i.test(topic) ? new RegExp(`\\b(?:in|near|around|located in)\\s+(${Object.keys(STATE_ABBR).join('|')})\\b`, 'i').exec(topic)?.[1]?.toLowerCase() : undefined;
+  const inState = stateOnly(topic);
   const local = inState ? listed.filter((x) => new RegExp(`,\\s*${STATE_ABBR[inState]}\\b`).test(x.b)) : listed;
   if (local.length) {
     const low = local.reduce((a, c) => (priceOf(c.b) < priceOf(a.b) ? c : a));
     const first = priceOf(linked);
     if (!Number.isNaN(priceOf(low.b)) && (Number.isNaN(first) || priceOf(low.b) < first)) {
-      cheapest = `**Cheapest listing found (${low.site.replace(/^Cars\.com.*/, 'Cars.com')}):** ${low.b}.${/ship|deliver/i.test(topic) ? ' Shipping to you is not confirmed on the listing; ask the dealer.' : ''}\n\n`;
+      cheapest = `**Cheapest listing found (${/cargurus/i.test(low.site) ? 'CarGurus' : low.site.replace(/^.*\bCars\.com.*/, 'Cars.com')}):** ${low.b}.${/ship|deliver/i.test(topic) ? ' Shipping to you is not confirmed on the listing; ask the dealer.' : ''}\n\n`;
     }
   }
   linked = cheapest + linked;
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
-  const missed = missedLive.length ? `\n\n**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load), so this may not be the cheapest available.` : '';
-  return { output: `${linked}${postings}${missed}\n\n## Sources\n\n${list}`, sources: used };
+  const missed = missedLive.length ? `**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load).${instead} This may not be the cheapest available.\n\n` : '';
+  return { output: `${missed}${linked}${postings}\n\n## Sources\n\n${list}`, sources: used };
 }
