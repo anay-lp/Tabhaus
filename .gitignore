@@ -35,3 +35,4 @@ Thumbs.db
 .rename-backup-*/
 dist-service/
 smoke-output/
+tests/eval/results/
