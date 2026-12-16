@@ -14,6 +14,17 @@ export interface ResearchSource {
   priceFirst?: boolean;
   /** The page's main links as "text -> address" lines, for questions that want links (job postings). */
   links?: string;
+  /** A job posting's own structured data, when the page has it. */
+  job?: JobInfo;
+}
+
+export interface JobInfo {
+  title: string;
+  company: string;
+  datePosted: string;
+  remote: boolean;
+  place: string;
+  experience: string;
 }
 
 export interface ResearchOptions {
@@ -246,7 +257,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       await Promise.race([tab.loadURL(url), sleep(14_000, signal)]);
       if (tab.isDestroyed()) return null;
       const grab = () =>
-        safeExecute<{ title: string; text: string; links: string }>(
+        safeExecute<{ title: string; text: string; links: string; job: string }>(
           tab,
           `(() => {
             const root = (document.querySelector('article, main, [role="main"], #content') || document.body).cloneNode(true);
@@ -260,7 +271,19 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               .map((l) => [l, (/\\/(jobs?|job-listing|viewjob|postings?|listings?|vehicledetail|rc\\/clk|item|product|p)\\b|[?&](jk|jobid|id)=|\\d{5,}/i.test(l[1]) ? 2 : 0) + (new URL(l[1]).pathname.split('/').filter(Boolean).length >= 2 ? 1 : 0)])
               .sort((a, b) => b[1] - a[1]).map(([l]) => l)
               .slice(0, 40).map(([t, h]) => t + ' -> ' + h.split('#')[0].slice(0, 200)).join('\\n');
-            return { title: document.title, text: lines.join('\\n').slice(0, 12000), links };
+            // A job posting's own data (schema.org JobPosting): its date is often nowhere in the visible text.
+            let job = '';
+            for (const sc of Array.from(document.querySelectorAll('script[type="application/ld+json"]'))) {
+              try {
+                const all = [].concat(JSON.parse(sc.textContent || 'null') || []).flatMap((x) => (x && x['@graph']) || [x]);
+                const j = all.find((x) => x && /JobPosting/.test(String(x['@type'])));
+                if (!j) continue;
+                const place = [].concat(j.jobLocation || []).map((l) => l && l.address ? [l.address.addressLocality, l.address.addressRegion].filter(Boolean).join(', ') : '').filter(Boolean).join('; ');
+                job = JSON.stringify({ title: j.title || '', company: (j.hiringOrganization && j.hiringOrganization.name) || '', datePosted: String(j.datePosted || '').slice(0, 10), remote: /TELECOMMUTE/i.test(String(j.jobLocationType || '')), place, experience: typeof j.experienceRequirements === 'string' ? j.experienceRequirements.slice(0, 120) : (j.experienceRequirements && j.experienceRequirements.monthsOfExperience ? j.experienceRequirements.monthsOfExperience + ' months' : '') });
+                break;
+              } catch {}
+            }
+            return { title: document.title, text: lines.join('\\n').slice(0, 12000), links, job };
           })()`,
           4000
         );
@@ -277,7 +300,16 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       }
       if (!page || page.text.length < 120) return null;
       // Search results are written by strangers: lines that give an AI orders never reach the model.
-      return { title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined };
+      const job = (() => {
+        try {
+          return page.job ? (JSON.parse(page.job) as JobInfo) : undefined;
+        } catch {
+          return undefined;
+        }
+      })();
+      // The posting's own data goes first in its text, where the notes and the date check can see it.
+      const head = job ? `Posting data: ${job.title}${job.company ? ` at ${job.company}` : ''}${job.datePosted ? `, posted ${job.datePosted}` : ''}${job.remote ? ', remote' : ''}${job.place ? `, ${job.place}` : ''}${job.experience ? `, experience: ${job.experience}` : ''}\n` : '';
+      return { title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job };
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -374,6 +406,40 @@ export function postingScore(question: string, title: string): number {
   if (skills.length && !skill) return 0;
   const wantsJunior = JUNIOR.test(question);
   return skill * 3 + (wantsJunior && JUNIOR.test(title) ? 2 : 0) - (wantsJunior && /\b(senior|sr\.?|lead|principal|staff|mid)\b/i.test(title) ? 3 : 0) + (/remote/i.test(question) && /remote/i.test(title) ? 1 : 0) + (/\b(developer|engineer)\b/i.test(title) ? 1 : 0);
+}
+
+export interface PostingCheck {
+  title: string;
+  url: string;
+  date: string;
+  fresh: 'yes' | 'no' | 'unknown';
+  level: 'yes' | 'no' | 'unknown';
+  place: 'yes' | 'no' | 'unknown';
+  fits: boolean;
+}
+
+/**
+ * Checks each opened posting against the request in code: posted within the window, level and place. Small
+ * models misjudge "1 day ago" against "the last week", so they are not asked to.
+ */
+export function checkPostings(question: string, pages: ResearchSource[], now = new Date()): PostingCheck[] {
+  const days = /\b(today|last 24 hours)\b/i.test(question) ? 1 : /\b(last|past) (\d{1,2}) days\b/i.exec(question) ? Number(/\b(last|past) (\d{1,2}) days\b/i.exec(question)![2]) : /\b(this|last|past) week|7 days\b/i.test(question) ? 7 : /\b(this|last|past) month|30 days\b/i.test(question) ? 30 : 0;
+  const junior = JUNIOR.test(question);
+  const remote = /\bremote\b/i.test(question);
+  const city = /\b(?:in|near|around)\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\b/.exec(question)?.[1];
+  const tri = (v: boolean | null): 'yes' | 'no' | 'unknown' => (v === null ? 'unknown' : v ? 'yes' : 'no');
+  return pages.map((p) => {
+    const t = datedAgo(p.text, now);
+    const date = p.job?.datePosted || /\((\d{4}-\d{2}-\d{2})\)/.exec(t)?.[1] || /\b(?:posted|date posted|opened|published)[:\s]+(\d{4}-\d{2}-\d{2})/i.exec(t)?.[1] || '';
+    const age = date ? (now.getTime() - new Date(`${date}T12:00:00Z`).getTime()) / 86400e3 : NaN;
+    const fresh = !days ? 'yes' : tri(Number.isNaN(age) ? null : age <= days + 0.5);
+    const title = (p.job?.title || p.title.replace(/ \(posting\)$/, '')).slice(0, 120);
+    const years = /\b(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2}\s*)?years?\b[^.\n]{0,40}\bexperience/i.exec(t.slice(0, 6000));
+    const level = !junior ? 'yes' : /\b(senior|sr\.?|lead|principal|staff|mid)\b/i.test(title) || (years && Number(years[1]) >= 3) ? 'no' : JUNIOR.test(title) || /\b(entry[- ]level|new grad|recent grad|no experience|0\s*-\s*2 years|1\s*-\s*3 years)\b/i.test(t.slice(0, 6000)) ? 'yes' : 'unknown';
+    const head = `${title}\n${p.job?.place ?? ''}\n${t.slice(0, 2500)}`;
+    const place = remote ? tri(p.job?.remote || /\bremote\b/i.test(head) ? true : null) : city ? tri(head.includes(city) ? true : null) : 'yes';
+    return { title: `${title}${p.job?.company ? ` at ${p.job.company}` : ''}`, url: p.url, date, fresh, level, place, fits: fresh === 'yes' && level === 'yes' && place === 'yes' && postingScore(question, `${title} ${t.slice(0, 1500)}`) > 0 };
+  });
 }
 
 /** "15 hours ago" in page text gains its date, so "posted in the last week" is checked against real dates. */
@@ -548,12 +614,22 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       .map((x) => x.l);
     // Up to five postings that actually open, trying the next when one does not load.
     let got = 0;
+    const titles = new Set<string>();
     for (let i = 0; i < ranked.length && i < 10 && got < 5 && !o.signal.aborted; i += 4) {
       const opened = await pool(ranked.slice(i, i + Math.min(4, 5 - got)), 4, async (l) => {
         const page = await readPageIsolated(l.split(' -> ')[1], o.signal).catch(() => null);
         return page && !isBlockedPage(page) ? { ...page, title: `${l.split(' -> ')[0]} (posting)` } : null;
       });
-      for (const page of opened) if (page) (o.log('action', `Read: ${page.title.slice(0, 70)}`), readable.push(page), got++);
+      for (const page of opened) {
+        if (!page) continue;
+        // The same job listed under several addresses is read once.
+        const key = (page.job ? `${page.job.title}|${page.job.company}` : page.text.slice(0, 200)).toLowerCase();
+        if (titles.has(key)) continue;
+        titles.add(key);
+        o.log('action', `Read: ${page.title.slice(0, 70)}`);
+        readable.push(page);
+        got++;
+      }
     }
   }
   const relevant = readable.filter((p) => onTopic(topic, p) || !!p.about || / \(posting\)$/.test(p.title));
@@ -583,6 +659,11 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       );
       // A live search's own date and year count as on the page, though it may show only "Sat, Jan 2".
       let facts = groundedFacts(n.facts, `${datedAgo(s.text)}${s.about ? `\n${s.about}` : ''}${wantsLinks && s.links ? `\n${s.links}` : ''}`);
+      // The date and level check is code's, not the model's.
+      if (/ \(posting\)$/.test(s.title)) {
+        const c = checkPostings(topic, [s])[0];
+        facts = [`Checked by code: ${c.title}; posted ${c.date || 'date not shown'} (within the asked time: ${c.fresh}); level fits: ${c.level}; place fits: ${c.place}; link ${c.url}`, ...facts];
+      }
       // Small models drop addresses when taking notes: postings found on the page are added by code.
       if (wantsLinks && s.links) facts = [...facts, ...postingLinks(s.links).map((l) => `Posting: ${l}`)].slice(0, 16);
       // A live listing that the model could not summarize still has its prices: pass those lines on as they are.
@@ -614,7 +695,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. "Posted in the last week" means dated within 7 days before NOW; dates in brackets after "ago" are worked out for you. A page marked "(posting)" is the job or listing itself: trust its date, level and location over a search page's, and put postings that meet every condition first, each with its link. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. "Posted in the last week" means dated within 7 days before NOW; dates in brackets after "ago" are worked out for you. A posting whose "Checked by code" line says yes for time, level and place fits the request: list it first, with its link. A page marked "(posting)" is the job or listing itself: trust its date, level and location over a search page's, and put postings that meet every condition first, each with its link. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOW: ${new Date().toString()}\n\nNOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],
@@ -632,7 +713,16 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     linked = linked
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (allowed.has(u) && !/^https?:\/\/[^/]+\/?$/.test(u) ? m : t))
       .replace(/(?<![(<])https?:\/\/[^\s)\]]+/g, (u) => (allowed.has(u) ? u : '(link not copied correctly)'));
-    if (found.length) postings = `\n\n## Postings found\n\n${[...new Set(found)].slice(0, 10).map((l) => `- [${l.split(' -> ')[0].replace(/[[\]]/g, '')}](${l.split(' -> ')[1]})`).join('\n')}`;
+    const checked = checkPostings(topic, used.filter((u) => / \(posting\)$/.test(u.title)));
+    const fit = checked.filter((c) => c.fits);
+    const line = (c: PostingCheck) => `- [${c.title.replace(/[[\]]/g, '')}](${c.url}): posted ${c.date || 'date not shown'}`;
+    const best = fit.length ? `## Postings that fit\n\nChecked on each posting's own page:\n\n${fit.slice(0, 5).map(line).join('\n')}\n\n` : '';
+    const titlesSeen = new Set(checked.map((c) => c.title.toLowerCase()));
+    const others = [...new Set(found)].filter((l) => postingScore(topic, l.split(' -> ')[0]) > 0 && !titlesSeen.has(l.split(' -> ')[0].toLowerCase()) && (titlesSeen.add(l.split(' -> ')[0].toLowerCase()), true));
+    if (others.length) postings = `\n\n## More postings found (not opened)\n\n${others.slice(0, 8).map((l) => `- [${l.split(' -> ')[0].replace(/[[\]]/g, '')}](${l.split(' -> ')[1]})`).join('\n')}`;
+    // The model sometimes says "none fit" beside postings code has checked: that line would mislead.
+    if (fit.length) linked = linked.split('\n').filter((l) => !/\bnotes do not (contain|include|list|provide|have) any\b/i.test(l)).join('\n');
+    linked = best + linked;
   }
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
   const missed = missedLive.length ? `\n\n**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load), so this may not be the cheapest available.` : '';

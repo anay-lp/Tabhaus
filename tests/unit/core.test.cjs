@@ -832,3 +832,17 @@ test('research: postings ranked by skill and level; "ago" gets a date', () => {
   assert.equal(research.datedAgo('posted 15 hours ago', new Date('2026-12-16T18:00:00Z')), 'posted 15 hours ago (2026-12-16)');
   assert.equal(research.datedAgo('4 days ago', new Date('2026-12-16T18:00:00Z')), '4 days ago (2026-12-12)');
 });
+
+test('research: postings are checked for date, level and place in code', () => {
+  const now = new Date('2026-12-16T18:00:00Z');
+  const q = 'find 3 remote junior React developer jobs posted in the last week and give me the links to apply';
+  const page = (title, text, job) => ({ title: `${title} (posting)`, url: `https://x.example/${title.length}`, text, job });
+  const [a, b, c] = research.checkPostings(q, [
+    page('Software Engineer I - React', 'Remote. 1-3 years of experience with React.', { title: 'Software Engineer I - React', company: 'Lean TECHniques', datePosted: '2026-12-16', remote: true, place: '', experience: '' }),
+    page('Frontend Developer - React', 'Remote. Posted 2 days ago. 5+ years of experience required.'),
+    page('Junior React Developer', 'Remote role, posted 3 weeks ago'),
+  ], now);
+  assert.equal(a.fits, true);
+  assert.deepEqual([b.fresh, b.level, b.fits], ['yes', 'no', false]);
+  assert.deepEqual([c.fresh, c.fits], ['no', false]);
+});
