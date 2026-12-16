@@ -422,6 +422,13 @@ test('research: live listing pages for dated flights and cars for sale', () => {
   assert.equal(u.hostname, 'www.cars.com');
   assert.deepEqual([u.searchParams.get('makes[]'), u.searchParams.get('models[]'), u.searchParams.get('year_min'), u.searchParams.get('sort')], ['cadillac', 'cadillac-escalade', '2024', 'list_price']);
   assert.equal(new URL(research.directSources('cheapest 2023 Chevy Tahoe')[0].url).searchParams.get('models[]'), 'chevrolet-tahoe');
+  const h = research.directSources('find the cheapest hotel in downtown Chicago for the night of January 15, 2027 with at least a 4 star rating');
+  assert.equal(h.length, 1);
+  assert.equal(new URL(h[0].url).searchParams.get('q'), 'downtown Chicago hotels 2027-01-15 to 2027-01-16');
+  assert.match(new URL(research.directSources('hotels in Austin from March 3 to March 6')[0].url).searchParams.get('q'), /^Austin hotels \d{4}-03-03 to \d{4}-03-06$/);
+  assert.deepEqual(research.datesIn('fly Jan 2 2027 back 1/9/2027', new Date(2026, 11, 16)), ['2027-01-02', '2027-01-09']);
+  assert.deepEqual(research.datesIn('on March 3', new Date(2026, 11, 16)), ['2027-03-03']);
+  assert.deepEqual(research.datesIn('on Dec 20', new Date(2026, 11, 16)), ['2026-12-20']);
   assert.deepEqual(research.directSources('who won the 2024 Ford Championship'), []);
   assert.deepEqual(research.directSources('what is the history of flight'), []);
 });

@@ -179,6 +179,7 @@ You can ask in one go for work with several parts, limits and loose wording. Wha
 - **Your limits are kept.** Budgets, dates, counts, "skip X", "only Y", "ask me first" and "don't book" are written down before it starts, shown in the log as *Keeping to: …*, followed on every step, and checked before it says it is done. "Find" or "tell me" means it reports back; it does not buy or book.
 - **It asks before it starts, not halfway.** Tasks that act for you (book, register, apply, fill in a form) ask up front for details only you know, such as a date or a delivery address. It never asks for passwords or card numbers, and it does not ask for what you already said or what it already knows.
 - **"It" and "that" are read from the chat.** "Buy the cheapest one" or "make it shorter" right after a list or a draft means that list or draft. When nothing earlier explains it, the agent asks what you mean instead of guessing.
+- **Prices for a date go to the live search.** "Cheapest flight from LA to New York on January 2", "cheapest hotel in downtown Chicago on January 15" and "cheapest 2024 Cadillac Escalade for sale" read Google Flights, Google Hotels and Cars.com results for exactly that date or year (in a private, windowless browser, sorted by price where the site allows) before any articles, so the answer is a real fare or listing rather than a "flights from $49" headline. It never gives a price for a different date as the answer; if the live page could not be read, it says so.
 - **School work and client sites.** "What's due before Friday?", "anything overdue on Moodle?" and "what's due this weekend?" list the right window. For WordPress, sites can be named without `https://`, "except acme.com" leaves that site alone, and conditions it cannot check itself ("skip any that run WooCommerce") are quoted back on the approval card so you can untick those sites.
 
 ## Safety model
@@ -210,6 +211,13 @@ AB_MODEL=gemma4:26b-a4b-it-qat npm run test:eval   # hard, multi-step and vague 
 The eval checks what the model understands before it touches a page: the plan for each request, the questions it asks first, the limits it writes down, and how it reads "it" or "the cheapest one". Add `EVAL_OUT=results.md` for a table of every answer, and `AB_BASE_URL=http://host:port/v1` for a server other than Ollama on this computer. Run `npm run build` first. The same requests are checked without a model in `tests/unit/hardTasks.test.cjs`, which `npm test` runs.
 
 ```bash
+AB_MODEL=gemma4:26b-a4b-it-qat node tests/eval/realWorld.mjs            # everyday requests on live websites
+AB_MODEL=gemma4:26b-a4b-it-qat node tests/eval/realWorld.mjs flight hotel   # only these tasks
+```
+
+The real-world run asks for things like the cheapest flight on a date, a car for sale, a hotel, a GPU price, a weather forecast, rentals, a recipe, a stock close and an Amazon checkout, one fresh service and browser per task. Everything runs headless, so nothing opens on screen or takes focus. Every approval card is cancelled, so nothing is bought or sent. Answers, plans and logs go to `tests/eval/results/<time>.json` for a person to check against the sites; a task that never starts is recorded with the service's log and tried once more. Run `npm run build` first.
+
+```bash
 npm run test:extension   # the side-panel suite alone
 ```
 
@@ -232,6 +240,7 @@ Code identifiers still use the project's old name (`agent-browser`, `window.agen
 | `service/modelDiscovery.ts`, `modelAdvisor.ts` | Finds models already on the computer; detects the hardware and suggests models that fit |
 | `service/actionGate.ts`, `preflight.ts` | Approvals and up-front questions |
 | `service/chromeAgent.ts`, `chromeTab.ts` | Service side of the extension bridge |
+| `service/researchAgent.ts` | Web research: search, read pages privately, take notes, write a cited answer; live listings for dated price questions |
 | `service/headlessBrowser.ts` | Windowless browser for scheduled runs and private research reads |
 | `service/secretStore.ts` | Password encryption with the OS credential store, and reading 0.1.x passwords |
 | `service/setupServer.ts` | The setup page, served on 127.0.0.1 with a one-time token |
@@ -239,7 +248,7 @@ Code identifiers still use the project's old name (`agent-browser`, `window.agen
 | `chrome/extension/` | The MV3 extension; `chrome/host/host.cjs` is the native messaging host |
 | `src/` | React UI for the side panel (`src/panel.tsx`) |
 | `scripts/package.mjs` | Builds the installers |
-| `tests/eval/` | Real-model eval of hard requests (`npm run test:eval`) |
+| `tests/eval/` | Real-model eval of hard requests (`npm run test:eval`) and of everyday tasks on live sites (`realWorld.mjs`) |
 
 ## Limitations
 

@@ -131,6 +131,29 @@ async function searchInWindow(url: string, signal: AbortSignal): Promise<SearchH
 const MAKES = 'acura|alfa romeo|aston martin|audi|bentley|bmw|buick|cadillac|chevrolet|chevy|chrysler|dodge|ferrari|fiat|ford|genesis|gmc|honda|hyundai|infiniti|jaguar|jeep|kia|lamborghini|land rover|lexus|lincoln|lucid|maserati|mazda|mercedes-benz|mercedes|mini|mitsubishi|nissan|polestar|porsche|ram|rivian|rolls-royce|subaru|tesla|toyota|volkswagen|vw|volvo';
 const LISTINGS = /\b(cheapest|lowest|least expensive|best price|best deal|for sale|price|prices|cost|buy|listings?)\b/i;
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** Every date written in the text ("January 15, 2027", "Jan 15", "1/15/2027"), in order, as YYYY-MM-DD. A date without a year is the next one to come. */
+export function datesIn(text: string, today = new Date()): string[] {
+  const out: string[] = [];
+  const re = /\b(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?|(\d{1,2})\/(\d{1,2})\/(\d{4}))\b/gi;
+  for (const g of text.matchAll(re)) {
+    const m = g[1] ? MONTHS.indexOf(g[1].slice(0, 3).toLowerCase()) : Number(g[4]) - 1;
+    const d = Number(g[2] ?? g[5]);
+    let y = g[3] ?? g[6] ? Number(g[3] ?? g[6]) : today.getFullYear();
+    if (m < 0 || m > 11 || d < 1 || d > 31) continue;
+    if (!(g[3] ?? g[6]) && new Date(y, m, d) < new Date(today.getFullYear(), today.getMonth(), today.getDate())) y++;
+    out.push(`${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+  }
+  return out;
+}
+
+const nextDay = (iso: string) => {
+  const t = new Date(`${iso}T12:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + 1);
+  return t.toISOString().slice(0, 10);
+};
+
 /**
  * Live listing pages for questions that articles cannot answer: a flight on a given day, or a car of a given
  * year for sale. Fare roundups and "cheap flights from $49" pages are about other dates; the search itself is not.
@@ -141,6 +164,13 @@ export function directSources(question: string): SearchHit[] {
   if (/\b(flights?|fly|flying|airfares?|plane tickets?)\b/i.test(q) && /\bfrom\b.+\bto\b|\bto\b.+\bfrom\b/i.test(q)) {
     // Google Flights reads a plain sentence: places, the date, one-way and "cheapest" (which sorts by price).
     hits.push({ title: 'Google Flights search', url: `https://www.google.com/travel/flights?q=${encodeURIComponent(q.slice(0, 200))}&hl=en&curr=USD` });
+  }
+  const hotel = /\b(?:hotels?|motels?|places? to stay|lodging)\s+(?:in|near|around)\s+(.+?)(?=\s+(?:for|on|from|with|that|under|between|tonight|this|next)\b|[,.?!]|$)/i.exec(q);
+  const [checkIn, until] = hotel ? datesIn(q) : [];
+  if (hotel && checkIn) {
+    // Google Hotels reads ISO dates reliably; spelled-out dates in a long sentence can land a day off.
+    const out = until && until > checkIn ? until : nextDay(checkIn);
+    hits.push({ title: `Google Hotels: ${hotel[1]}, ${checkIn} to ${out}`, url: `https://www.google.com/travel/search?q=${encodeURIComponent(`${hotel[1]} hotels ${checkIn} to ${out}`)}&hl=en&curr=USD` });
   }
   const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)`, 'i').exec(q);
   if (car && LISTINGS.test(q)) {
@@ -322,7 +352,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   });
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
-  const relevant = readable.filter((p) => onTopic(topic, p) || /google\.com\/travel|cars\.com\/shopping/.test(p.url));
+  const relevant = readable.filter((p) => onTopic(topic, p) || direct.some((d) => d.url === p.url) || /google\.com\/travel|cars\.com\/shopping/.test(p.url));
   const sources = (relevant.length ? relevant : readable).slice(0, max);
   if (!sources.length) throw new Error('Found results, but none of the pages could be read.');
 
@@ -342,9 +372,9 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         ],
         {
           type: 'object',
-          properties: { facts: { type: 'array', items: { type: 'string', maxLength: 260 }, minItems: 1, maxItems: 7 } },
+          properties: { facts: { type: 'array', items: { type: 'string', maxLength: 300 }, minItems: 1, maxItems: 10 } },
         },
-        { signal: o.signal, maxTokens: 600 }
+        { signal: o.signal, maxTokens: 900 }
       );
       const facts = groundedFacts(n.facts, s.text);
       if (facts.length) {
@@ -371,7 +401,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. A rating from only a handful of reviews is not "highly rated". When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],
