@@ -214,6 +214,7 @@ SetCompressor /SOLID lzma
 !define MUI_ICON "${q(path.join(root, 'Tabhaus.ico'))}"
 !define MUI_UNICON "${q(path.join(root, 'Tabhaus.ico'))}"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\\Tabhaus.exe"
+!define MUI_FINISHPAGE_RUN_PARAMETERS "$\\"$INSTDIR\\app\\dist-service\\main.js$\\""
 !define MUI_FINISHPAGE_RUN_TEXT "Open Tabhaus setup"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -234,7 +235,8 @@ Section
   SetOutPath "$INSTDIR"
   File /r "${q(root)}\\*.*"
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\\Tabhaus.lnk" "$INSTDIR\\Tabhaus.exe" "" "$INSTDIR\\Tabhaus.ico"
+  ; Tabhaus.exe is Node.js without a console window, so the shortcut names the service script.
+  CreateShortcut "$SMPROGRAMS\\Tabhaus.lnk" "$INSTDIR\\Tabhaus.exe" '"$INSTDIR\\app\\dist-service\\main.js"' "$INSTDIR\\Tabhaus.ico"
   WriteRegStr HKCU "\${UNINST}" "DisplayName" "Tabhaus"
   WriteRegStr HKCU "\${UNINST}" "DisplayVersion" "${version}"
   WriteRegStr HKCU "\${UNINST}" "Publisher" "anay-lp"

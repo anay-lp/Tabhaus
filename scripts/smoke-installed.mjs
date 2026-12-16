@@ -98,7 +98,8 @@ function hello(launch, ms) {
 /** Starts the installed launcher the way a person does (no arguments), with the setup address written to a file. */
 function start(urlFile) {
   const env = { ...process.env, TABHAUS_SETUP_URL_FILE: urlFile };
-  const p = win ? spawn(exe, [], { env, stdio: 'ignore' }) : spawn(exe, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Tabhaus.exe is Node.js itself: the Start menu shortcut gives it the service script, and so does this.
+  const p = win ? spawn(exe, [path.join(appDir, 'dist-service', 'main.js')], { env, stdio: 'ignore' }) : spawn(exe, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = [];
   p.stdout?.on('data', (d) => out.push(String(d)));
   p.stderr?.on('data', (d) => out.push(String(d)));
