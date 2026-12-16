@@ -412,6 +412,20 @@ test('intents and helpers', () => {
   assert.deepEqual(hits, [{ title: 'A B', url: 'https://a.com/p' }]);
 });
 
+test('research: live listing pages for dated flights and cars for sale', () => {
+  const f = research.directSources('find the cheapest one-way flight from Los Angeles to New York City on January 2, 2027');
+  assert.equal(f.length, 1);
+  assert.match(f[0].url, /^https:\/\/www\.google\.com\/travel\/flights\?q=find%20the%20cheapest/);
+  const c = research.directSources('find me the cheapest 2024 Cadillac Escalade for sale in the US that is in Montana or can be shipped there');
+  assert.equal(c.length, 1);
+  const u = new URL(c[0].url);
+  assert.equal(u.hostname, 'www.cars.com');
+  assert.deepEqual([u.searchParams.get('makes[]'), u.searchParams.get('models[]'), u.searchParams.get('year_min'), u.searchParams.get('sort')], ['cadillac', 'cadillac-escalade', '2024', 'list_price']);
+  assert.equal(new URL(research.directSources('cheapest 2023 Chevy Tahoe')[0].url).searchParams.get('models[]'), 'chevrolet-tahoe');
+  assert.deepEqual(research.directSources('who won the 2024 Ford Championship'), []);
+  assert.deepEqual(research.directSources('what is the history of flight'), []);
+});
+
 test('autofill: credentials stay on their own site', () => {
   const { credentialsFor } = load('logins.js');
   const c = (url, username = 'u') => ({ id: url, name: '', url, username, password: 'p', createdAt: '' });

@@ -128,8 +128,34 @@ async function searchInWindow(url: string, signal: AbortSignal): Promise<SearchH
   }).catch(() => []);
 }
 
+const MAKES = 'acura|alfa romeo|aston martin|audi|bentley|bmw|buick|cadillac|chevrolet|chevy|chrysler|dodge|ferrari|fiat|ford|genesis|gmc|honda|hyundai|infiniti|jaguar|jeep|kia|lamborghini|land rover|lexus|lincoln|lucid|maserati|mazda|mercedes-benz|mercedes|mini|mitsubishi|nissan|polestar|porsche|ram|rivian|rolls-royce|subaru|tesla|toyota|volkswagen|vw|volvo';
+const LISTINGS = /\b(cheapest|lowest|least expensive|best price|best deal|for sale|price|prices|cost|buy|listings?)\b/i;
+
+/**
+ * Live listing pages for questions that articles cannot answer: a flight on a given day, or a car of a given
+ * year for sale. Fare roundups and "cheap flights from $49" pages are about other dates; the search itself is not.
+ */
+export function directSources(question: string): SearchHit[] {
+  const q = question.replace(/\s+/g, ' ').trim();
+  const hits: SearchHit[] = [];
+  if (/\b(flights?|fly|flying|airfares?|plane tickets?)\b/i.test(q) && /\bfrom\b.+\bto\b|\bto\b.+\bfrom\b/i.test(q)) {
+    // Google Flights reads a plain sentence: places, the date, one-way and "cheapest" (which sorts by price).
+    hits.push({ title: 'Google Flights search', url: `https://www.google.com/travel/flights?q=${encodeURIComponent(q.slice(0, 200))}&hl=en&curr=USD` });
+  }
+  const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)`, 'i').exec(q);
+  if (car && LISTINGS.test(q)) {
+    const make = { chevy: 'chevrolet', vw: 'volkswagen', mercedes: 'mercedes-benz' }[car[2].toLowerCase()] ?? car[2].toLowerCase().replace(/\s+/g, '_');
+    const model = `${make}-${car[3].toLowerCase()}`;
+    hits.push({
+      title: `Cars.com: ${car[1]} ${car[2]} ${car[3]} for sale nationwide, cheapest first`,
+      url: `https://www.cars.com/shopping/results/?makes[]=${encodeURIComponent(make)}&models[]=${encodeURIComponent(model)}&year_min=${car[1]}&year_max=${car[1]}&stock_type=all&maximum_distance=all&sort=list_price`,
+    });
+  }
+  return hits;
+}
+
 /** Reads one page in a throwaway, windowless browser context that has none of the user's cookies or logins. */
-export async function readPageIsolated(url: string, signal: AbortSignal): Promise<ResearchSource | null> {
+export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp): Promise<ResearchSource | null> {
   if (signal.aborted || !safeHttpUrl(url)) return null;
   return withIsolatedPage(UA, async (tab) => {
     const onAbort = () => void tab.close();
@@ -149,6 +175,11 @@ export async function readPageIsolated(url: string, signal: AbortSignal): Promis
           4000
         );
       let page = await grab();
+      // Search pages draw their results a few seconds after loading.
+      for (let i = 0; ready && i < 12 && !signal.aborted && !tab.isDestroyed() && !(page && ready.test(page.text)); i++) {
+        await sleep(1000, signal);
+        page = (await grab()) ?? page;
+      }
       if ((page?.text.length ?? 0) < 300) {
         await sleep(1500, signal);
         if (tab.isDestroyed()) return null;
@@ -277,17 +308,21 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       picked.push(hit);
     }
   }
+  // Live listings for the exact request go first: they are the only pages that can answer it for that date.
+  const direct = directSources(topic);
+  picked.unshift(...direct.filter((d) => !picked.some((p) => p.url === d.url)));
   if (!picked.length) throw new Error('Web search returned no results. Check the internet connection and try again.');
 
   o.progress(`Reading ${Math.min(picked.length, max + 2)} pages`);
   const pages = await pool(picked.slice(0, max + 2), 4, async (hit) => {
-    const page = await readPageIsolated(hit.url, o.signal).catch(() => null);
+    const live = direct.includes(hit);
+    const page = await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
     return page ? { ...page, title: page.title || hit.title } : null;
   });
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
-  const relevant = readable.filter((p) => onTopic(topic, p));
+  const relevant = readable.filter((p) => onTopic(topic, p) || /google\.com\/travel|cars\.com\/shopping/.test(p.url));
   const sources = (relevant.length ? relevant : readable).slice(0, max);
   if (!sources.length) throw new Error('Found results, but none of the pages could be read.');
 
@@ -302,7 +337,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         'planner',
         o.settings,
         [
-          { role: 'system', content: `List facts from the page that are about the topic of the question, even if they answer only part of it. Copy numbers, names and dates exactly. If the page is about something else, the only item must be "none". ${UNTRUSTED_NOTE}` },
+          { role: 'system', content: `List facts from the page that are about the topic of the question, even if they answer only part of it. Copy numbers, names and dates exactly. For a price, say what it is for: the date, the item or route, the seller and where it is. If the page is about something else, the only item must be "none". ${UNTRUSTED_NOTE}` },
           { role: 'user', content: `QUESTION: ${topic}\n\nPAGE: ${s.title}\n${s.text.slice(0, 8000)}` },
         ],
         {
@@ -336,7 +371,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],
