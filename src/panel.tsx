@@ -45,10 +45,21 @@ const on = (name: string) => (cb: (p: any) => void) => {
   listeners.set(name, set.add(cb));
   return () => void set.delete(cb);
 };
+// A reply can be lost (the connector or service restarting mid-call), so no call waits forever. Starting a
+// task answers once its tab is ready, well inside the shorter limit; the rest may run a model and get longer.
+const QUICK = new Set(['startAgentTask', 'resumeAgentTask', 'stopAgentTask', 'steerAgentTask', 'stopSubTask', 'approveAgentAction', 'getAgentState', 'queueAgentTask', 'unqueueAgentTask']);
 const call = (method: string) => (...args: any[]) =>
   new Promise<any>((resolve, reject) => {
     const rpc = ++seq;
-    waiting.set(rpc, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (!waiting.delete(rpc)) return;
+      reject(new Error("Tabhaus's local service did not answer. Try again; if it keeps happening, restart Tabhaus."));
+    }, QUICK.has(method) ? 90_000 : 600_000);
+    const done = <T,>(f: (v: T) => void) => (v: T) => {
+      clearTimeout(timer);
+      f(v);
+    };
+    waiting.set(rpc, { resolve: done(resolve), reject: done(reject) });
     port.postMessage({ rpc, method, args });
   });
 

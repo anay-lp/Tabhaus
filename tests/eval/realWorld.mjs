@@ -81,7 +81,7 @@ async function start() {
     fs.rmSync(userData, { recursive: true, force: true });
     fs.rmSync(profile, { recursive: true, force: true });
   };
-  return { ctx, win, page, close };
+  return { ctx, win, page, close, out };
 }
 
 async function run(app, task, timeout = 15 * 60_000) {
@@ -92,7 +92,12 @@ async function run(app, task, timeout = 15 * 60_000) {
     window.__plans.length = 0;
   });
   const started = Date.now();
-  await win.evaluate((p) => window.agentBrowser.startAgentTask(p, undefined, undefined, false, []), task.prompt);
+  // Starting answers once the agent's tab is ready. One that never answers is a bug: record it and try again.
+  const started_ = await Promise.race([
+    win.evaluate((p) => window.agentBrowser.startAgentTask(p, undefined, undefined, false, []), task.prompt).then(() => 'ok', (e) => String(e?.message ?? e)),
+    sleep(120_000).then(() => 'no answer in 120 s'),
+  ]);
+  if (started_ !== 'ok') throw Object.assign(new Error(`The task did not start: ${started_}`), { notStarted: true });
   const cards = [];
   let status = 'timeout';
   while (Date.now() - started < timeout) {
@@ -135,10 +140,17 @@ const file = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}.j
 const results = [];
 for (const task of tasks) {
   // A fresh service and browser per task, so one task's tabs and memory cannot help or hurt the next.
-  const app = await start();
+  let app = await start();
   try {
     console.log(`\n=== ${task.id}: ${task.prompt}`);
-    const r = await run(app, task);
+    const r = await run(app, task).catch(async (err) => {
+      if (!err.notStarted) throw err;
+      console.log(`[did not start] ${err.message}\n${app.out.join('').slice(-3000)}`);
+      results.push({ id: task.id, prompt: task.prompt, status: 'did-not-start', output: err.message, serviceLog: app.out.join('').slice(-6000) });
+      await app.close();
+      app = await start();
+      return run(app, task);
+    });
     results.push(r);
     console.log(`[${r.status}, ${r.seconds}s] ${r.output}`);
     if (r.cards.length) console.log('Cards:', r.cards.map((c) => c.text.slice(0, 300)).join('\n---\n'));
