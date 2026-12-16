@@ -431,6 +431,19 @@ test('research: live listing pages for dated flights and cars for sale', () => {
   assert.deepEqual(research.datesIn('on Dec 20', new Date(2026, 11, 16)), ['2026-12-20']);
   assert.deepEqual(research.directSources('who won the 2024 Ford Championship'), []);
   assert.deepEqual(research.directSources('what is the history of flight'), []);
+  // The live page shows "Sat, Jan 2" without the year: what it searched for travels with it, so a fare dated 2027 is kept.
+  assert.match(f[0].about, /2027-01-02/);
+  assert.deepEqual(research.groundedFacts(['Frontier, $395 on January 2, 2027'], `Sat, Jan 2\nFrontier $395\n${f[0].about}`), ['Frontier, $395 on January 2, 2027']);
+  assert.deepEqual(research.groundedFacts(['Frontier, $395 on January 2, 2027'], 'Sat, Jan 2\nFrontier $395'), []);
+  assert.deepEqual(research.priceLines('2024 Cadillac Escalade Luxury\n$55,430\n50,937 mi.\nBMW of Little Rock\nfoo $1\n'), ['2024 Cadillac Escalade Luxury $55,430', 'BMW of Little Rock foo $1']);
+});
+
+test('human checks are spotted on the page and on the button the agent would press', () => {
+  const ctxMod = load('agentContext.js');
+  for (const t of ['I am human', "Sorry, we just need to make sure you're not a robot", 'Verify you are human', 'Click the button below to continue shopping', 'Press & Hold', "I'm not a robot", 'Enter the characters you see below'])
+    assert.ok(ctxMod.HUMAN_CHECK.test(t), t);
+  for (const t of ['Continue shopping', 'This site is protected by reCAPTCHA', 'Add to cart', 'Human resources', 'Proceed to checkout'])
+    assert.ok(!ctxMod.HUMAN_CHECK.test(t), t);
 });
 
 test('autofill: credentials stay on their own site', () => {

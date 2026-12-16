@@ -21,7 +21,7 @@ import {
 import { classifyTarget, isGradedPage } from './actionGate';
 import { onHomeworkPage } from './homework';
 import { setFileInput } from './cdp';
-import { passBlockers, previewImage, scrubUntrusted, sleep, UNTRUSTED_NOTE, type AgentContext, type WorkflowResult } from './agentContext';
+import { HUMAN_CHECK, passBlockers, previewImage, scrubUntrusted, sleep, UNTRUSTED_NOTE, type AgentContext, type WorkflowResult } from './agentContext';
 
 const ACTIONS = [
   'click', 'type', 'type_and_enter', 'select', 'scroll_down', 'scroll_up',
@@ -847,6 +847,15 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           await ctx.navigate(url);
           actions++;
           history.push(`Step ${step}: opened the embedded frame "${label}" (${url})`);
+          break;
+        }
+        // A human check is the user's to answer, never the agent's, whatever the page or the model says.
+        if (HUMAN_CHECK.test(`${el.label ?? ''} ${d.target ?? ''}`)) {
+          const summary = 'This site is asking for a human check. Complete it in the browser tab, then continue.';
+          ctx.log('warn', summary);
+          const ok = await ctx.approve({ type: 'generic', actionSummary: summary, elementLabel: 'Finish the check, then approve' }, { force: true });
+          if (!ok || signal.aborted) return signal.aborted ? { status: 'stopped', output: 'Stopped.' } : { status: 'cancelled', output: 'Paused: the site is asking for a human check, which only you can answer.' };
+          history.push(`Step ${step}: the user finished the human check on this page; do not click it`);
           break;
         }
         const isCommit = (await classifyTarget(wc, byId(el.id))).commit;

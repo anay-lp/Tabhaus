@@ -8,6 +8,8 @@ export interface ResearchSource {
   title: string;
   url: string;
   text: string;
+  /** For a live search page: exactly what it searched for, since the page itself often leaves out the year. */
+  about?: string;
 }
 
 export interface ResearchOptions {
@@ -32,6 +34,7 @@ const decode = (s: string) =>
 export interface SearchHit {
   title: string;
   url: string;
+  about?: string;
 }
 
 export function parseSearchHtml(html: string): SearchHit[] {
@@ -163,14 +166,23 @@ export function directSources(question: string): SearchHit[] {
   const hits: SearchHit[] = [];
   if (/\b(flights?|fly|flying|airfares?|plane tickets?)\b/i.test(q) && /\bfrom\b.+\bto\b|\bto\b.+\bfrom\b/i.test(q)) {
     // Google Flights reads a plain sentence: places, the date, one-way and "cheapest" (which sorts by price).
-    hits.push({ title: 'Google Flights search', url: `https://www.google.com/travel/flights?q=${encodeURIComponent(q.slice(0, 200))}&hl=en&curr=USD` });
+    const [day] = datesIn(q);
+    hits.push({
+      title: 'Google Flights search',
+      url: `https://www.google.com/travel/flights?q=${encodeURIComponent(q.slice(0, 200))}&hl=en&curr=USD`,
+      about: `Live Google Flights results for "${q.slice(0, 200)}"${day ? `, departing ${day}` : ''}. Every fare on it is for that route and date.`,
+    });
   }
   const hotel = /\b(?:hotels?|motels?|places? to stay|lodging)\s+(?:in|near|around)\s+(.+?)(?=\s+(?:for|on|from|with|that|under|between|tonight|this|next)\b|[,.?!]|$)/i.exec(q);
   const [checkIn, until] = hotel ? datesIn(q) : [];
   if (hotel && checkIn) {
     // Google Hotels reads ISO dates reliably; spelled-out dates in a long sentence can land a day off.
     const out = until && until > checkIn ? until : nextDay(checkIn);
-    hits.push({ title: `Google Hotels: ${hotel[1]}, ${checkIn} to ${out}`, url: `https://www.google.com/travel/search?q=${encodeURIComponent(`${hotel[1]} hotels ${checkIn} to ${out}`)}&hl=en&curr=USD` });
+    hits.push({
+      title: `Google Hotels: ${hotel[1]}, ${checkIn} to ${out}`,
+      url: `https://www.google.com/travel/search?q=${encodeURIComponent(`${hotel[1]} hotels ${checkIn} to ${out}`)}&hl=en&curr=USD`,
+      about: `Live Google Hotels results for ${hotel[1]}, checking in ${checkIn} and out ${out}. Every nightly price on it is for those dates.`,
+    });
   }
   const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)`, 'i').exec(q);
   if (car && LISTINGS.test(q)) {
@@ -179,6 +191,7 @@ export function directSources(question: string): SearchHit[] {
     hits.push({
       title: `Cars.com: ${car[1]} ${car[2]} ${car[3]} for sale nationwide, cheapest first`,
       url: `https://www.cars.com/shopping/results/?makes[]=${encodeURIComponent(make)}&models[]=${encodeURIComponent(model)}&year_min=${car[1]}&year_max=${car[1]}&stock_type=all&maximum_distance=all&sort=list_price`,
+      about: `Live Cars.com listings of ${car[1]} ${car[2]} ${car[3]} for sale anywhere in the US, cheapest first. Every listing on it is that year and model.`,
     });
   }
   return hits;
@@ -245,6 +258,16 @@ export function groundedFacts(facts: string[], text: string): string[] {
     .map((f) => f.trim())
     .filter((f) => f.length > 3 && !/^"?none\b/i.test(f))
     .filter((f) => (f.match(/\d[\d,.]*/g) || []).every((n) => numbers.has(n.replace(/[,.]+$/, '').replace(/,/g, ''))));
+}
+
+/** The lines of a listing page that carry a price, with the line before each for what it is. */
+export function priceLines(text: string, max = 12): string[] {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length && out.length < max; i++) {
+    if (/\$\s?\d/.test(lines[i])) out.push(`${i > 0 && !/\$\s?\d/.test(lines[i - 1]) ? `${lines[i - 1]} ` : ''}${lines[i]}`.slice(0, 300));
+  }
+  return out;
 }
 
 /** Drops citations to sources that do not exist. */
@@ -348,7 +371,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const live = direct.includes(hit);
     const page = await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
-    return page ? { ...page, title: page.title || hit.title } : null;
+    return page ? ({ ...page, title: page.title || hit.title, about: live ? hit.about : undefined } as ResearchSource) : null;
   });
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
@@ -368,7 +391,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         o.settings,
         [
           { role: 'system', content: `List facts from the page that are about the topic of the question, even if they answer only part of it. Copy numbers, names and dates exactly. For a price, say what it is for: the date, the item or route, the seller and where it is. If the page is about something else, the only item must be "none". ${UNTRUSTED_NOTE}` },
-          { role: 'user', content: `QUESTION: ${topic}\n\nPAGE: ${s.title}\n${s.text.slice(0, 8000)}` },
+          { role: 'user', content: `QUESTION: ${topic}\n\nPAGE: ${s.title}${s.about ? `\nTHIS PAGE IS: ${s.about}` : ''}\n${s.text.slice(0, 8000)}` },
         ],
         {
           type: 'object',
@@ -376,10 +399,13 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         },
         { signal: o.signal, maxTokens: 900 }
       );
-      const facts = groundedFacts(n.facts, s.text);
+      // A live search's own date and year count as on the page, though it may show only "Sat, Jan 2".
+      let facts = groundedFacts(n.facts, s.about ? `${s.text}\n${s.about}` : s.text);
+      // A live listing that the model could not summarize still has its prices: pass those lines on as they are.
+      if (!facts.length && s.about) facts = priceLines(s.text);
       if (facts.length) {
         used.push(s);
-        notes.push(`[${used.length}] ${s.title}\n${facts.map((f) => `- ${f}`).join('\n')}`);
+        notes.push(`[${used.length}] ${s.title}${s.about ? `\n(${s.about})` : ''}\n${facts.map((f) => `- ${f}`).join('\n')}`);
       }
     } catch (err) {
       if (o.signal.aborted) throw err;
@@ -401,7 +427,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. A rating from only a handful of reviews is not "highly rated". When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],

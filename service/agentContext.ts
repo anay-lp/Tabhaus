@@ -182,6 +182,11 @@ export function scrubUntrusted(text: string): { text: string; hits: number } {
 /** Single sign-on hops (Shibboleth, SAML, CAS, ADFS) are a person's job even without a password box. */
 export const SSO_URL = /\/idp\/profile\/|\/Shibboleth\.sso\/|\/cas\/login\b|\/adfs\/ls\b|\/saml2?\/(sso|login|idp)\b|\/\/shib\.[\w.-]+\//i;
 
+/** Words on a human check, or on the button that answers one. Only the user answers these. */
+export const HUMAN_CHECK_SOURCE =
+  "\\b(performing security verification|verifying your request|unusual traffic from your computer|(verify|confirm) (that )?you(\\s+are|'re) (a )?human|i am (a )?human|i'm (a )?human|i'?m not a robot|i am not a robot|you'?re not a robot|you are not a robot|are you a (human|robot)|complete the captcha|solve the captcha|enter the characters you see|type the characters you see|press (&|and) hold|click the button below to continue shopping|bot check)\\b";
+export const HUMAN_CHECK = new RegExp(HUMAN_CHECK_SOURCE, 'i');
+
 /** True when the page needs a person: a sign-in form or a human check. */
 export async function detectBlocker(wc: WebContents): Promise<'login' | 'captcha' | null> {
   return safeExecute<'login' | 'captcha' | null>(
@@ -189,8 +194,11 @@ export async function detectBlocker(wc: WebContents): Promise<'login' | 'captcha
     `(() => {
       const text = (document.title + ' ' + (document.body?.innerText || '').slice(0, 1200));
       const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      if (/\\/sorry\\/|\\/captcha|challenge-platform/i.test(location.href) ||
-          /\\b(performing security verification|verifying your request|unusual traffic from your computer|verify (that )?you are (a )?human|complete the captcha|i'?m not a robot)\\b/i.test(text)) return 'captcha';
+      const check = new RegExp(${JSON.stringify(HUMAN_CHECK_SOURCE)}, 'i');
+      const buttons = Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], [role="checkbox"]'))
+        .filter(visible).slice(0, 60).map((el) => el.getAttribute('aria-label') || el.innerText || el.value || '').join(' | ');
+      if (/\\/sorry\\/|\\/captcha|validatecaptcha|challenge-platform/i.test(location.href) || check.test(text) || check.test(buttons) ||
+          Array.from(document.querySelectorAll('iframe')).some((f) => visible(f) && /recaptcha|hcaptcha|turnstile|arkoselabs|funcaptcha/i.test(f.src || '') && !/size=invisible/i.test(f.src || ''))) return 'captcha';
       if (Array.from(document.querySelectorAll('input[type="password"]')).some(visible)) return 'login';
       if (/(^|\\.)duosecurity\\.com$/.test(location.hostname)) return 'login';
       if (/accounts\\.google\\.com\\/(v3\\/)?signin|login\\.(live|microsoftonline)\\.com|\\/(authwall|uas\\/login)\\b/i.test(location.href)) return 'login';
