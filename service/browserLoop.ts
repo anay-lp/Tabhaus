@@ -350,9 +350,17 @@ async function gate(ctx: AgentContext, finder: string, mode: 'click' | 'enter', 
     return true;
   }
   ctx.log('warn', `Paused for your review before "${label}".`);
+  // Adding to a cart or buying: say which item and price, so the card can be judged without the page.
+  const item = /\b(add to (cart|bag|basket|order)|buy now|place (your )?order|check ?out|proceed to checkout)\b/i.test(label)
+    ? await safeExecute<string>(ctx.wc, `(() => {
+        const t = (document.querySelector('#productTitle, [data-testid="product-title"], h1') || {}).innerText || '';
+        const p = (document.querySelector('#corePrice_feature_div .a-offscreen, .priceToPay .a-offscreen, [data-testid="price"], [itemprop="price"]') || {}).innerText || (document.body.innerText.match(/\\$\\s?\\d[\\d,]*(\\.\\d\\d)?/) || [''])[0];
+        return (t.replace(/\\s+/g, ' ').trim().slice(0, 140) + (p ? ', ' + p.trim() : '')).trim();
+      })()`, 1500).catch(() => '')
+    : '';
   return ctx.approve({
     type: 'form_submit',
-    actionSummary: `The agent wants to activate "${label}" on this page (${info.reason}). ${graded ? 'This is graded coursework, so it always asks, even in Turbo. ' : ''}${warning}${
+    actionSummary: `The agent wants to activate "${label}" on this page (${info.reason}). ${item ? `Item: ${item}. ` : ''}${graded ? 'This is graded coursework, so it always asks, even in Turbo. ' : ''}${warning}${
       label.toLowerCase().split(/\W+/).some((w) => w.length > 3 && ctx.prompt.toLowerCase().includes(w.slice(0, 4))) ? '' : 'Your request did not mention this. '
     }Review the page, then approve or cancel.`,
     elementLabel: label,
@@ -887,6 +895,11 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           const ok = await ctx.approve({ type: 'generic', actionSummary: summary, elementLabel: 'Finish the check, then approve' }, { force: true });
           if (!ok || signal.aborted) return signal.aborted ? { status: 'stopped', output: 'Stopped.' } : { status: 'cancelled', output: 'Paused: the site is asking for a human check, which only you can answer.' };
           history.push(`Step ${step}: the user finished the human check on this page; do not click it`);
+          break;
+        }
+        // From a list of results the agent cannot see the size or pack; the item's own page shows them.
+        if (/\b(add to (cart|bag|basket)|buy now)\b/i.test(label) && ((await safeExecute<number>(wc, `(document.querySelector('#productTitle, [itemtype*="schema.org/Product"], meta[property="og:type"][content="product"]') || /\\/(dp|gp\\/product|ip|p)\\//.test(location.pathname)) ? 0 : Array.from(document.querySelectorAll('button, input[type=submit], [role=button]')).filter((b) => /add to (cart|bag|basket)|buy now/i.test(b.innerText || b.value || b.getAttribute('aria-label') || '')).length`, 1500).catch(() => 0)) ?? 0) > 2) {
+          fail('this is a list of results: open the product\'s own page first, check it is exactly what was asked (type, size, count), then add it there');
           break;
         }
         const isCommit = (await classifyTarget(wc, byId(el.id))).commit;
