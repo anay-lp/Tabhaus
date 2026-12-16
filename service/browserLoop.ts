@@ -793,7 +793,9 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         }
         actions++;
         // Enter in a multi-line box adds a line or sends the form: never use it to "finish" an answer.
-        if (d.action === 'type_and_enter' && el.tag !== 'textarea') {
+        // In a form with several fields, Enter submits the whole (maybe unfinished) form: just type there.
+        const manyFields = d.action === 'type_and_enter' && (await safeExecute<boolean>(wc, `(() => { const f = (${byId(el.id)})?.form; return !!f && f.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select').length > 2; })()`, 1500));
+        if (d.action === 'type_and_enter' && el.tag !== 'textarea' && !manyFields) {
           if (!(await gate(ctx, byId(el.id), 'enter', label))) {
             return cancelled(ctx);
           }

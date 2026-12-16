@@ -187,6 +187,8 @@ const STATE_ZIP: Record<string, [string, number]> = {
   virginia: ['23901', 250], washington: ['98837', 250], 'west virginia': ['26601', 150], wisconsin: ['54481', 200], wyoming: ['82501', 250],
 };
 
+const STATE_ABBR: Record<string, string> = {alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA', colorado: 'CO', connecticut: 'CT', delaware: 'DE', florida: 'FL', georgia: 'GA', hawaii: 'HI', idaho: 'ID', illinois: 'IL', indiana: 'IN', iowa: 'IA', kansas: 'KS', kentucky: 'KY', louisiana: 'LA', maine: 'ME', maryland: 'MD', massachusetts: 'MA', michigan: 'MI', minnesota: 'MN', mississippi: 'MS', missouri: 'MO', montana: 'MT', nebraska: 'NE', nevada: 'NV', 'new hampshire': 'NH', 'new jersey': 'NJ', 'new mexico': 'NM', 'new york': 'NY', 'north carolina': 'NC', 'north dakota': 'ND', ohio: 'OH', oklahoma: 'OK', oregon: 'OR', pennsylvania: 'PA', 'rhode island': 'RI', 'south carolina': 'SC', 'south dakota': 'SD', tennessee: 'TN', texas: 'TX', utah: 'UT', vermont: 'VT', virginia: 'VA', washington: 'WA', 'west virginia': 'WV', wisconsin: 'WI', wyoming: 'WY'};
+
 /**
  * Live listing pages for questions that articles cannot answer: a flight on a given day, or a car of a given
  * year for sale. Fare roundups and "cheap flights from $49" pages are about other dates; the search itself is not.
@@ -595,7 +597,8 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   for (const [i, name] of each.entries()) {
     const has = (p: { title: string; url: string; text: string }) => `${p.title} ${p.url} ${p.text.slice(0, 3000)}`.toLowerCase().includes(name.toLowerCase());
     if (readable.some(has)) continue;
-    for (const hit of (results[i] ?? []).filter((h) => !picked.slice(0, max + 2).some((p) => p.url === h.url)).slice(0, 3)) {
+    const wiki = { title: `${name} - Wikipedia`, url: `https://en.wikipedia.org/wiki/${encodeURIComponent(name.replace(/\s+/g, '_'))}` };
+    for (const hit of [...(results[i] ?? []).filter((h) => !picked.slice(0, max + 2).some((p) => p.url === h.url)).slice(0, 3), wiki]) {
       if (o.signal.aborted) break;
       const page = await readPageIsolated(hit.url, o.signal).catch(() => null);
       if (page && !isBlockedPage(page) && has(page)) {
@@ -611,7 +614,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   if (wantsLinks) {
     const seen = new Set(readable.map((r) => r.url));
     const ranked = [...new Set(readable.flatMap((r) => (r.links ? postingLinks(r.links, 15) : [])))]
-      .filter((l) => !seen.has(l.split(' -> ')[1]) && !SEARCH_PAGE.test(l.split(' -> ')[1]))
+      .filter((l) => !seen.has(l.split(' -> ')[1]) && !SEARCH_PAGE.test(l.split(' -> ')[1]) && !/\bjobs\b|\bsign ?in\b|\blog ?in\b/i.test(l.split(' -> ')[0]) && !/linkedin\.com\/(login|authwall|signup)/i.test(l.split(' -> ')[1]))
       .map((l) => ({ l, s: postingScore(topic, l.split(' -> ')[0]) + (/\b(entry[- ]level|new grad|junior|associate)\b/i.test(l) && JUNIOR.test(topic) ? 2 : 0) }))
       .filter((x) => x.s > 0)
       .sort((a, b) => b.s - a.s)
@@ -624,7 +627,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     for (let i = 0; i < ranked.length && i < 14 && got < 10 && fits < 3 && !o.signal.aborted; i += 4) {
       const opened = await pool(ranked.slice(i, i + 4), 4, async (l) => {
         const page = await readPageIsolated(l.split(' -> ')[1], o.signal).catch(() => null);
-        return page && !isBlockedPage(page) ? { ...page, title: `${l.split(' -> ')[0]} (posting)` } : null;
+        return page && !isBlockedPage(page) && !/^(sign in|log in|join linkedin|linkedin login)/i.test(page.title) ? { ...page, title: `${l.split(' -> ')[0]} (posting)` } : null;
       });
       for (const page of opened) {
         if (!page) continue;
@@ -641,7 +644,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   }
   const relevant = readable.filter((p) => onTopic(topic, p) || !!p.about || / \(posting\)$/.test(p.title));
   // Every compared name keeps a page among the sources, even past the usual count.
-  const sources = (relevant.length ? relevant : readable).slice(0, max + each.length + (wantsLinks ? 5 : 0));
+  // Every opened posting stays (code checks them all); other pages keep the usual limit.
+  const isPosting = (p: ResearchSource) => / \(posting\)$/.test(p.title);
+  const pool_ = relevant.length ? relevant : readable;
+  const sources = [...pool_.filter((p) => !isPosting(p)).slice(0, max + each.length), ...pool_.filter(isPosting)];
   if (!sources.length) throw new Error('Found results, but none of the pages could be read.');
 
   const notes: string[] = [];
@@ -740,6 +746,21 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     if (checked.length && !fit.length && !maybe.length) linked = `None of the ${checked.length} postings opened fit every condition (checked on each posting's own page).\n\n${linked}`;
     linked = best + linked;
   }
+  // The cheapest live listing is stated by code: the model has passed over it for a dearer one it liked better.
+  let cheapest = '';
+  const listed = used.filter((u) => u.priceFirst).flatMap((u) => listingBlocks(u.text).map((b) => ({ b, site: u.title.split(':')[0] })));
+  const priceOf = (t: string) => Number(/\$\s?([\d,]+)/.exec(t)?.[1]?.replace(/,/g, '') ?? NaN);
+  // "For sale in Florida" (not shipped there): only listings in that state count.
+  const inState = !/ship|deliver/i.test(topic) ? new RegExp(`\\b(?:in|near|around|located in)\\s+(${Object.keys(STATE_ABBR).join('|')})\\b`, 'i').exec(topic)?.[1]?.toLowerCase() : undefined;
+  const local = inState ? listed.filter((x) => new RegExp(`,\\s*${STATE_ABBR[inState]}\\b`).test(x.b)) : listed;
+  if (local.length) {
+    const low = local.reduce((a, c) => (priceOf(c.b) < priceOf(a.b) ? c : a));
+    const first = priceOf(linked);
+    if (!Number.isNaN(priceOf(low.b)) && (Number.isNaN(first) || priceOf(low.b) < first)) {
+      cheapest = `**Cheapest listing found (${low.site.replace(/^Cars\.com.*/, 'Cars.com')}):** ${low.b}.${/ship|deliver/i.test(topic) ? ' Shipping to you is not confirmed on the listing; ask the dealer.' : ''}\n\n`;
+    }
+  }
+  linked = cheapest + linked;
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
   const missed = missedLive.length ? `\n\n**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load), so this may not be the cheapest available.` : '';
   return { output: `${linked}${postings}${missed}\n\n## Sources\n\n${list}`, sources: used };
