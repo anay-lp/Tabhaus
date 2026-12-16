@@ -31,12 +31,9 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:unit
-      - name: Electron end-to-end suite (fake model, local fixture sites)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:e2e
-      - name: Browser for the side-panel tests
+      - name: Browser for the end-to-end tests
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium
-      - name: Side-panel extension suite
+      - name: End-to-end suites (background service + side panel in Chromium, fake model, local fixture sites)
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:extension
+        run: xvfb-run -a npm run test:e2e

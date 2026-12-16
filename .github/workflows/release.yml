@@ -9,7 +9,8 @@ on:
     paths:
       - package.json
       - package-lock.json
-      - electron/**
+      - service/**
+      - scripts/package.mjs
       - chrome/**
       - assets/**
       - .github/workflows/release.yml
@@ -32,25 +33,25 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Add the Apple-silicon model engine (npm skips it on an Intel runner)
-        if: runner.os == 'macOS'
-        # Same version as node-llama-cpp itself (its package.json is not importable, so read the file).
-        run: npm install --no-save --force "@node-llama-cpp/mac-arm64-metal@$(node -p "JSON.parse(require('fs').readFileSync('node_modules/node-llama-cpp/package.json','utf8')).version")"
+      - name: NSIS for the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y --no-progress }
       - name: Use the tag's version (v0.1.2 builds Tabhaus 0.1.2, not package.json's version)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
       - run: npm run dist
-        env:
-          # Unsigned for now: no signing certificates are configured.
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: The Apple-silicon Mac installer too (built on Intel, with the arm64 Node.js and model engine)
+        if: runner.os == 'macOS'
+        run: node scripts/package.mjs --arch=arm64
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ runner.os }}
           path: |
             release/*.exe
             release/*.dmg
-            release/*.AppImage
+            release/*.tar.gz
             release/*.deb
           if-no-files-found: error
 
@@ -71,11 +72,11 @@ jobs:
           cp Tabhaus-Setup-*.exe Tabhaus-Setup.exe
           cp Tabhaus-*-mac-arm64.dmg Tabhaus-mac-arm64.dmg
           cp Tabhaus-*-mac-x64.dmg Tabhaus-mac-x64.dmg
-          cp Tabhaus-*-linux-x86_64.AppImage Tabhaus-linux-x86_64.AppImage
+          cp Tabhaus-*-linux-x64.tar.gz Tabhaus-linux-x64.tar.gz
           cp Tabhaus-*-linux-amd64.deb Tabhaus-linux-amd64.deb
           ls -l
       - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Tabhaus $GITHUB_REF_NAME" --notes "Download the file for your computer: Tabhaus-Setup (Windows), the arm64 .dmg (Mac with Apple silicon) or x64 .dmg (Intel Mac), or the .AppImage or .deb (Linux). Then follow the setup window that opens."
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft --title "Tabhaus $GITHUB_REF_NAME" --notes "Download the file for your computer: Tabhaus-Setup (Windows), the arm64 .dmg (Mac with Apple silicon) or x64 .dmg (Intel Mac), or the .deb or .tar.gz (Linux). Then follow the setup page that opens in your browser."

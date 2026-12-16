@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUp, BookOpen, ChevronRight, Clock, FileSpreadsheet, Globe, Loader2, Maximize2, Minimize2, Paperclip, Plus, Search, Square, Trash2, X, Zap,
+  ArrowUp, BookOpen, ChevronRight, Clock, FileSpreadsheet, Globe, Loader2, Maximize2, Minimize2, Paperclip, Plus, Search, Settings, Square, Trash2, X, Zap,
 } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { ApprovalCard } from './ApprovalCard';
@@ -21,6 +21,7 @@ interface SidebarProps {
   onToggleExpand?: () => void;
   /** A task typed on the home page; run once, as if typed here. */
   queued?: { id: number; text: string } | null;
+  onOpenSettings?: () => void;
 }
 
 const STATUS: Record<AgentStatus, { label: string; dot: string }> = {
@@ -99,6 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   expanded,
   onToggleExpand,
   queued,
+  onOpenSettings,
 }) => {
   const [prompt, setPrompt] = useState('');
   const [steeringText, setSteeringText] = useState('');
@@ -525,6 +527,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </span>
         <button onClick={handleNewChat} title="New chat" aria-label="New chat" className={iconBtn}><Plus className="w-4 h-4" /></button>
         <button onClick={() => setHistoryOpen(!historyOpen)} title="Chat history" aria-label="Chat history" aria-expanded={historyOpen} className={iconBtn}><Clock className="w-4 h-4" /></button>
+        {onOpenSettings && <button onClick={onOpenSettings} title="Settings" aria-label="Settings" className={iconBtn}><Settings className="w-4 h-4" /></button>}
         {onToggleExpand && <button onClick={onToggleExpand} title={expanded ? 'Show the page' : 'Fill the window'} aria-label={expanded ? 'Show the page' : 'Fill the window'} className={iconBtn}>
           {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
         </button>}

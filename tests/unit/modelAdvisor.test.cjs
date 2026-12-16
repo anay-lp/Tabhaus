@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const adv = require(path.resolve(__dirname, '../../dist-electron/modelAdvisor.js'));
+const adv = require(path.resolve(__dirname, '../../dist-service/modelAdvisor.js'));
 
 const GIB = 1024 ** 3;
 const hw = (over) => ({ platform: 'linux', arch: 'x64', osName: 'Linux', cpu: 'CPU', cores: 8, totalMemBytes: 16 * GIB, unifiedMemory: false, gpus: [], freeDiskBytes: 500e9, ...over });

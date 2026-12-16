@@ -8,18 +8,19 @@ Follow the [README setup](README.md#setup). For development:
 
 ```bash
 npm install
-npm run dev     # Vite + Electron with reload
-npm test        # typecheck, build, unit tests, end-to-end suite (fake model, local fixture sites)
+npx playwright install chromium   # once: the browser the end-to-end tests drive
+npm run dev     # rebuilds the panel and restarts the service on changes; reload the extension for panel changes
+npm test        # typecheck, build, unit tests, end-to-end suites (fake model, local fixture sites)
 ```
 
-The end-to-end suite needs no model and no network. On Linux, run it under a virtual display: `xvfb-run -a npm run test:e2e`.
+The end-to-end suites need no model and no network. On Linux, run them under a virtual display: `xvfb-run -a npm run test:e2e`.
 
 ## Good places to start
 
 Issues labelled [`good first issue`](https://github.com/anay-lp/tabhaus/labels/good%20first%20issue) are small and self-contained. Bigger open areas:
 
-- **Linux and Windows.** Connector registration paths, a Windows registry entry, and a sandbox for scripts (bubblewrap or firejail on Linux).
-- **Encrypted password storage** using the OS keychain.
+- **A script sandbox on Windows.** Scripts are turned off there today.
+- **Code signing** for the Mac and Windows installers.
 - **Model reports.** Which local models plan well? Open an issue with the model, hardware and a task you tried.
 - **Site recipes** that break when sites change.
 
@@ -32,7 +33,7 @@ Issues labelled [`good first issue`](https://github.com/anay-lp/tabhaus/labels/g
 
 ## Releasing
 
-Push a version tag from `main` (`git tag v0.1.3 && git push origin v0.1.3`). The Installers workflow builds the Windows, Mac and Linux installers, names them after the tag (for example `Tabhaus-Setup-0.1.3.exe`), adds copies with fixed names (`Tabhaus-Setup.exe`, `Tabhaus-mac-arm64.dmg`, …) that the README's download links point to, and puts them all on a draft release that you publish by hand. It takes about 10 minutes. The README's download link points to the latest release that is not marked pre-release, so leave "Set as a pre-release" unticked for a release people should download.
+Push a version tag from `main` (`git tag v0.1.3 && git push origin v0.1.3`). The Installers workflow builds the Windows, Mac and Linux installers with `scripts/package.mjs`, names them after the tag (for example `Tabhaus-Setup-0.1.3.exe`), adds copies with fixed names (`Tabhaus-Setup.exe`, `Tabhaus-mac-arm64.dmg`, …) that the README's download links point to, and puts them all on a draft release that you publish by hand. It takes about 10 minutes. The README's download link points to the latest release that is not marked pre-release, so leave "Set as a pre-release" unticked for a release people should download.
 
 ## Security
 

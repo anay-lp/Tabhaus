@@ -5,22 +5,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { launch, startModel, startSite, until, sleep, ROOT } from './harness.mjs';
+import { launch, startModel, startSite, until, sleep, ROOT, EXTENSION_ID as ID, BROWSER } from './harness.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 let site, model, a, ctx, panel, page, dir;
-// The id follows from the manifest's key; the service allows only this one.
-const ID = /EXTENSION_ID = '([a-p]{32})'/.exec(fs.readFileSync(path.join(ROOT, 'electron/chromeAgent.ts'), 'utf8'))[1];
 before(async () => {
   site = await startSite();
   model = await startModel();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-ext-'));
-  // Headless: the extension must work with no AgentBrowser window open.
-  a = await launch({ site, model, env: { AGENT_BROWSER_BRIDGE: dir }, headless: true });
+  // Only the background service: the extension must work with no Tabhaus window at all.
+  a = await launch({ site, model, env: { AGENT_BROWSER_BRIDGE: dir }, browser: false });
   const ext = path.join(ROOT, 'chrome/extension');
   ctx = await chromium.launchPersistentContext(dir, {
     headless: false,
-    executablePath: process.env.AB_BROWSER || chromium.executablePath(),
+    executablePath: BROWSER,
     ignoreDefaultArgs: ['--disable-extensions'],
     args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--window-size=1100,800'],
   });
@@ -257,16 +255,18 @@ test('the page never learns about the extension, and unlisted calls are refused'
   const err = await panel.evaluate(() => new Promise((r) => {
     const p = chrome.runtime.connect({ name: 'panel' });
     p.onMessage.addListener((m) => m.event === 'reply' && r(m.error));
-    p.postMessage({ rpc: 999, method: 'getSavedCredentials', args: [] });
+    p.postMessage({ rpc: 999, method: 'readPasswordFile', args: [] });
   }));
   assert.match(err, /Not allowed/);
 });
 
-test('the agent runs with no window and no Dock icon', async () => {
-  assert.equal(await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.isVisible()).length), 0);
+test('the agent runs as a plain background service, with no window of its own', async () => {
+  assert.equal(a.proc.exitCode, null);
+  assert.deepEqual(a.proc.spawnargs.slice(1).map((x) => path.basename(x)), ['main.js', '--background']);
+  assert.equal(a.output.join('').match(/electron/i), null);
 });
 
 test('says so when the app is closed', async () => {
   await a.close();
-  await until(async () => /Start Tabhaus's local service/.test(await text()), 'notice', 10000);
+  await until(async () => /local service is not running/.test(await text()), 'notice', 10000);
 });

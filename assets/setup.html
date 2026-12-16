@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'">
 <title>Set up Tabhaus</title>
 <style>
   :root { color-scheme: light dark; --bg: #faf8f5; --card: #fff; --text: #1d1a17; --muted: #6b645c; --line: #e6e0d8; --accent: #e3702d; --ok: #2f8f4e; }
@@ -105,18 +105,33 @@
   </section>
 
   <section>
-    <p>When both steps are done, click the Tabhaus icon in your browser's toolbar to open the side panel. You can close this window: the panel starts Tabhaus when it needs it.</p>
-    <div class="row"><button id="open-app">Open the full Tabhaus window</button></div>
+    <p>When both steps are done, click the Tabhaus icon in your browser's toolbar (pin it from the puzzle-piece menu) to open the side panel. You can close this tab: the panel starts Tabhaus when it needs it, and opens this page again from its settings.</p>
   </section>
 </main>
 <script>
-  const api = window.ingleSetup;
+  // Talks to the Tabhaus service on this computer; the token in this page's address proves it opened the page.
+  const token = new URLSearchParams(location.search).get('t') || '';
+  const call = (name, ...args) => fetch(`/api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-tabhaus-token': token }, body: JSON.stringify(args) })
+    .then((r) => r.json()).then((j) => { if (j.error) throw new Error(j.error); return j.result; });
+  const open = (url) => window.open(url, '_blank', 'noopener');
+  const api = {
+    status: () => call('status'),
+    copyExtensionPath: async () => navigator.clipboard.writeText((await call('status')).extensionFolder),
+    showExtensionFolder: () => call('show-extension-folder'),
+    openModelsFolder: () => call('open-models-folder'),
+    getOllama: () => open('https://ollama.com/download'),
+    advice: () => call('advice'),
+    openLink: (url) => open(url),
+    copyText: (text) => navigator.clipboard.writeText(text),
+    pull: (tag) => call('pull', tag),
+    pullStatus: () => call('pull-status'),
+    cancelPull: () => call('cancel-pull'),
+  };
   const $ = (id) => document.getElementById(id);
   $('copy').onclick = async () => { await api.copyExtensionPath(); $('copy').textContent = 'Copied'; setTimeout(() => ($('copy').textContent = 'Copy folder path'), 1500); };
   $('show').onclick = () => api.showExtensionFolder();
   $('models-folder').onclick = () => api.openModelsFolder();
   $('get-ollama').onclick = () => api.getOllama();
-  $('open-app').onclick = () => api.openApp();
   document.addEventListener('click', (e) => {
     const a = e.target.closest('a[data-href]');
     if (a) { e.preventDefault(); api.openLink(a.dataset.href); }

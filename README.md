@@ -23,15 +23,15 @@ Click the installer for your computer. Each link downloads the newest release.
 | Windows 10/11 | [Tabhaus-Setup.exe](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-Setup.exe) |
 | Mac with Apple silicon (M1 and later) | [Tabhaus-mac-arm64.dmg](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-mac-arm64.dmg) |
 | Intel Mac | [Tabhaus-mac-x64.dmg](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-mac-x64.dmg) |
-| Linux | [Tabhaus-linux-x86_64.AppImage](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-linux-x86_64.AppImage) or [Tabhaus-linux-amd64.deb](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-linux-amd64.deb) (Debian, Ubuntu) |
+| Linux | [Tabhaus-linux-amd64.deb](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-linux-amd64.deb) (Debian, Ubuntu) or [Tabhaus-linux-x64.tar.gz](https://github.com/anay-lp/Tabhaus/releases/latest/download/Tabhaus-linux-x64.tar.gz) (any distribution: unpack it and run `Tabhaus/tabhaus`) |
 
-Older versions and release notes are on the [Releases](https://github.com/anay-lp/Tabhaus/releases) page.
+Older versions and release notes are on the [Releases](https://github.com/anay-lp/Tabhaus/releases) page. Versions up to 0.1.5 were a separate app window built on Electron; from 0.2 Tabhaus is a small background service and everything happens in the side panel. Installing the new version over the old one keeps your settings, memory and saved passwords.
 
-Open it and a setup window walks you through the two steps: a model, and adding the extension to Edge or Chrome.
+Open it and a setup page opens in your browser and walks you through the two steps: a model, and adding the extension to Edge or Chrome. Tabhaus has no window of its own: after setup it runs quietly in the background, and the side panel is where you use it. To see the setup page again, open Tabhaus again (from Applications, the Start menu or your app list), or click **Setup page** in the panel's settings.
 
 - **Models are found for you.** Tabhaus uses models you already have in Ollama, LM Studio, Jan, GPT4All, the Hugging Face cache or Downloads, and starts Ollama when needed.
-- **No model yet? It suggests one that fits.** The setup window checks your computer's memory, graphics card, system and free disk space, then recommends up to three models that will run well on it, best first. Each comes with step-by-step instructions: the `ollama pull` command to copy (or a **Download now** button once Ollama is installed), or a direct link to the `.gguf` file on Hugging Face. Downloaded models are picked up by themselves. In the full app window the same list is under **Settings > AI & Models > Suggest models for this computer**.
-- **The builds are not code-signed yet.** Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. On a Mac, if it says Tabhaus can't be opened, go to **System Settings > Privacy & Security** and click **Open Anyway**. The AppImage needs FUSE (`sudo apt install libfuse2` on Ubuntu 22.04 and later); the .deb does not.
+- **No model yet? It suggests one that fits.** The setup window checks your computer's memory, graphics card, system and free disk space, then recommends up to three models that will run well on it, best first. Each comes with step-by-step instructions: the `ollama pull` command to copy (or a **Download now** button once Ollama is installed), or a direct link to the `.gguf` file on Hugging Face. Downloaded models are picked up by themselves. The panel's **Settings > Model** links to the same list.
+- **The builds are not code-signed yet.** Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. On a Mac, if it says Tabhaus can't be opened, go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
 To build from source instead, follow the steps below.
 
@@ -56,18 +56,19 @@ To build from source instead, follow the steps below.
 ## How it works
 
 ```
-Edge / Chrome side panel  ──native messaging──▶  Tabhaus service (Electron, headless)  ──HTTP──▶  your model
- (chrome/extension)                               (electron/)                                  (Ollama, llama.cpp…)
+Edge / Chrome side panel  ──native messaging──▶  Tabhaus service (Node.js, no window)  ──HTTP──▶  your model
+ (chrome/extension)                               (service/)                                    (Ollama, llama.cpp…)
 ```
 
-- The **extension** is a thin bridge. It shows the panel and, while a task runs, drives one tab through the browser's debugger API (the browser shows its "started debugging" bar the whole time).
-- The **service** is where the agent lives: planning, page reading, approvals, memory, schedules, a sandbox for scripts. The extension starts it when you open the panel. It can also run as a full standalone browser window (`npm start`).
+- The **extension** is a thin bridge. It shows the panel (chat and all settings) and, while a task runs, drives one tab through the browser's debugger API (the browser shows its "started debugging" bar the whole time).
+- The **service** is where the agent lives: planning, page reading, approvals, memory, schedules, a sandbox for scripts. It is a plain Node.js program with no window; the installers ship it with its own copy of Node.js. The extension starts it when you open the panel, and only one copy runs at a time.
+- **Scheduled tasks** run in a background tab of your browser when it is open (so your sign-ins work), and otherwise in a windowless copy of Edge or Chrome that Tabhaus starts with its own profile. Results show up in the panel and as a desktop notification. To have schedules run when the browser has not been opened since you logged in, tick **Start Tabhaus when I log in to this computer** in the panel's **Settings > Tabhaus**.
 - The **model** is whatever OpenAI-compatible server you point it at. Nothing is sent to a cloud model unless you configure one yourself.
 
 ## Requirements
 
 - macOS 13+ (Apple silicon recommended), Windows 10/11, or a recent 64-bit Linux desktop
-- Node.js 22+ and git
+- To build from source: Node.js 22+ and git (the installers include Node.js)
 - On Linux, [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt install bubblewrap`, `sudo dnf install bubblewrap`) so the agent can run scripts in a sandbox
 - 24 GB of memory or more is comfortable for the default model; on 16 GB or less, pick a smaller one (step 1)
 - Microsoft Edge or Google Chrome 116+
@@ -105,7 +106,7 @@ Tabhaus starts `ollama serve` itself if it is installed and not already running.
 
 Gemma 4 26B is a mixture-of-experts model (only 4B parameters work at a time), so it stays quick even when it does not fit entirely on a graphics card. On a PC with an 8 GB card and 32 GB of RAM it is still the best pick.
 
-**How the recommendation works:** a model fits when its download plus about 1–1.5 GB for the conversation fits in roughly 75% of unified memory (Apple silicon), 95% of video memory (NVIDIA or AMD card with 4 GB or more), or 70% of RAM (no usable graphics card; Intel Macs count here, because Ollama runs on the CPU there). Tabhaus picks the strongest model that fits without being slow, and warns when free disk space is short. Graphics cards are read with `nvidia-smi`, the Windows registry, `/sys/class/drm` on Linux, and `system_profiler` on Intel Macs; nothing is sent anywhere. The list lives in `electron/modelAdvisor.ts`.
+**How the recommendation works:** a model fits when its download plus about 1–1.5 GB for the conversation fits in roughly 75% of unified memory (Apple silicon), 95% of video memory (NVIDIA or AMD card with 4 GB or more), or 70% of RAM (no usable graphics card; Intel Macs count here, because Ollama runs on the CPU there). Tabhaus picks the strongest model that fits without being slow, and warns when free disk space is short. Graphics cards are read with `nvidia-smi`, the Windows registry, `/sys/class/drm` on Linux, and `system_profiler` on Intel Macs; nothing is sent anywhere. The list lives in `service/modelAdvisor.ts`.
 
 **llama.cpp**
 
@@ -127,11 +128,11 @@ git clone https://github.com/anay-lp/tabhaus.git
 cd tabhaus && npm install && npm run build
 ```
 
-The first `npm start` downloads Electron (about 100 MB), so it takes a minute. `npm start` rebuilds every time; that is expected.
+`npm start` builds, then starts the service and opens the setup page in your browser. It rebuilds every time; that is expected. `npm start -- --background` starts it without the setup page, and `npm start -- --quit` stops a running copy.
 
 ### 3. Choose your model
 
-Either open the app (`npm start`) and go to **Settings > AI & Models**, or set environment variables before the first run (`export TABHAUS_MODEL=qwen3:8b` on macOS and Linux, `$env:TABHAUS_MODEL = "qwen3:8b"` in Windows PowerShell):
+Either open the side panel (step 4) and go to **Settings > Model** (the gear at the top of the panel), or set environment variables before the first run (`export TABHAUS_MODEL=qwen3:8b` on macOS and Linux, `$env:TABHAUS_MODEL = "qwen3:8b"` in Windows PowerShell):
 
 | Variable | Default | Example |
 |---|---|---|
@@ -141,14 +142,14 @@ Either open the app (`npm start`) and go to **Settings > AI & Models**, or set e
 
 The old `INGLE_*` names still work.
 
-Settings saved in the app win over these variables. With auto-detect on (the default), Tabhaus also finds Ollama, llama-server and LM Studio running on this computer and can use a separate vision or coding model for those steps. Seeing screenshots needs a vision-capable model.
+Settings saved in the panel win over these variables. With auto-detect on (the default), Tabhaus also finds Ollama, llama-server and LM Studio running on this computer and can use a separate vision or coding model for those steps. Seeing screenshots needs a vision-capable model.
 
 > Ollama tip: some default tags reject structured output (HTTP 501). If planning fails, use a `-qat` or other GGUF-based tag.
 
 ### 4. Connect the browser extension
 
-1. Open `edge://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the `chrome/extension` folder.
-2. Register the local connector once, then quit the app window that opens. Use the line for your browser:
+1. Open `edge://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked**, and pick the `chrome/extension` folder. (The installers do this part differently: the setup page shows a ready folder to pick.)
+2. Register the local connector once. Use the line for your browser; it prints what it registered and exits:
 
    ```bash
    npm start -- --connect-edge
@@ -166,7 +167,7 @@ The connector points at this folder. If you move or re-clone it, run step 2 agai
 
 **Troubleshooting**
 
-- *The panel says the service is offline:* run the registration step again, then fully quit and reopen the browser.
+- *The panel says the service is offline:* run the registration step again, then fully quit and reopen the browser. The service writes a log to `service.log` in its data folder (see [Safety model](#safety-model) for where that is).
 - *Planning fails or the model returns HTTP 501:* use a `-qat` or other GGUF-based Ollama tag (see the tip in step 3).
 - *Tasks stall after a step or two:* the model is probably too small; try a larger one.
 
@@ -186,16 +187,16 @@ You can ask in one go for work with several parts, limits and loose wording. Wha
 - **Homework.** On graded sites (WebAssign, Gradescope, quiz attempts) the agent explains and checks; it never types into answer boxes or submits.
 - **Untrusted pages.** Page text is treated as data. Instructions aimed at the agent inside a page are blanked before the model sees them.
 - **Script sandbox.** Code the agent writes runs in its own workspace, with no network and no access to your files unless you approve a folder. macOS uses its built-in sandbox and Linux uses bubblewrap. **On Windows, scripts are turned off** until there is a sandbox there, and on Linux without bubblewrap they are off too: the agent says so instead of running code unprotected.
-- **Your data stays local.** Settings, history, memory and saved passwords live in the app's data folder: `~/Library/Application Support/agent-browser/` on macOS, `%APPDATA%\agent-browser\` on Windows, `~/.config/agent-browser/` on Linux. Saved passwords are encrypted with your operating system's credential store: Keychain on macOS, DPAPI on Windows, and the Secret Service (GNOME Keyring or KWallet) on Linux. On a Linux desktop with no keyring running they are stored unencrypted, so install one if you save passwords.
+- **Your data stays local.** Settings, history, memory and saved passwords live in the app's data folder: `~/Library/Application Support/agent-browser/` on macOS, `%APPDATA%\agent-browser\` on Windows, `~/.config/agent-browser/` on Linux. Saved passwords are encrypted (AES-256-GCM) with a key kept in your operating system's credential store: the login Keychain on macOS (item "tabhaus-passwords"), DPAPI on Windows, and the Secret Service (GNOME Keyring or KWallet) on Linux. On a Linux desktop with no keyring running they are stored unencrypted, so install one if you save passwords. Passwords saved by 0.1.x (the Electron app) are read once with that app's old key and re-encrypted with the new one; the old file is kept as `agent-passwords.json.before-0.2.bak` until you delete it. If the old key cannot be read (for example, you click **Deny** on the Keychain prompt), Tabhaus leaves the file untouched and says so in **Settings > Passwords** instead of replacing it.
 
 ## Development
 
 ```bash
-npm run dev          # Vite + Electron with reload
+npm run dev          # rebuilds the panel and restarts the service when files change (reload the extension for panel changes)
 ```
 
 ```bash
-npm test             # typecheck, build, unit tests, Electron end-to-end suite (fake model, local fixture sites)
+npm test             # typecheck, build, unit tests, end-to-end suites (service + side panel in Chromium, fake model, local fixture sites)
 ```
 
 ```bash
@@ -209,29 +210,41 @@ AB_MODEL=gemma4:26b-a4b-it-qat npm run test:eval   # hard, multi-step and vague 
 The eval checks what the model understands before it touches a page: the plan for each request, the questions it asks first, the limits it writes down, and how it reads "it" or "the cheapest one". Add `EVAL_OUT=results.md` for a table of every answer, and `AB_BASE_URL=http://host:port/v1` for a server other than Ollama on this computer. Run `npm run build` first. The same requests are checked without a model in `tests/unit/hardTasks.test.cjs`, which `npm test` runs.
 
 ```bash
-npm run test:extension   # side panel in a scratch browser profile; AB_BROWSER=/path/to/browser to pick one
+npm run test:extension   # the side-panel suite alone
 ```
 
-On Linux both suites need a display (`xvfb-run -a npm run test:e2e`) and bubblewrap for the script tests. CI runs them on every pull request, after typecheck, build and unit tests, and fails a build if `npm audit --omit=dev` finds a critical advisory in what ships. Dependabot opens weekly dependency updates. Keep `version` in `package.json` at the latest release; a release tag still sets the installer's version.
+The end-to-end suites start the service with a scratch data folder and drive the real extension in Playwright's Chromium (`npx playwright install chromium` once), never your own browser profile; `AB_BROWSER=/path/to/chrome` picks another browser. On Linux they need a display (`xvfb-run -a npm run test:e2e`) and bubblewrap for the script tests.
+
+```bash
+npm run dist   # installer for this computer in release/ (Windows needs NSIS; add --arch=arm64 via node scripts/package.mjs for Apple silicon from an Intel Mac)
+```
+
+`scripts/package.mjs` bundles the compiled service, the extension, production dependencies and the official Node.js 22 runtime (checked against nodejs.org's published checksums) into a `.dmg`, a per-user Windows installer, or a `.deb` and `.tar.gz`. `scripts/smoke-installed.mjs` checks an installed copy, and the Installer smoke test workflow runs it on all three systems. CI runs them on every pull request, after typecheck, build and unit tests, and fails a build if `npm audit --omit=dev` finds a critical advisory in what ships. Dependabot opens weekly dependency updates. Keep `version` in `package.json` at the latest release; a release tag still sets the installer's version.
 
 Code identifiers still use the project's old name (`agent-browser`, `window.agentBrowser`).
 
 | Path | What it is |
 |---|---|
-| `electron/orchestrator.ts` | Splits a task into steps and runs sub-agents |
-| `electron/browserLoop.ts` | The see-think-act loop on a page |
-| `electron/modelRouter.ts` | OpenAI-compatible client, per-role model routing, JSON output |
-| `electron/modelDiscovery.ts`, `modelAdvisor.ts` | Finds models already on the computer; detects the hardware and suggests models that fit |
-| `electron/actionGate.ts`, `preflight.ts` | Approvals and up-front questions |
-| `tests/eval/` | Real-model eval of hard requests (`npm run test:eval`) |
-| `electron/chromeAgent.ts`, `chromeTab.ts` | Service side of the extension bridge |
-| `electron/toolSandbox.ts` | Sandboxed script runner |
+| `service/main.ts` | Starts the service: settings, the panel's API, schedules, single-copy check |
+| `service/orchestrator.ts` | Splits a task into steps and runs sub-agents |
+| `service/browserLoop.ts` | The see-think-act loop on a page |
+| `service/modelRouter.ts` | OpenAI-compatible client, per-role model routing, JSON output |
+| `service/modelDiscovery.ts`, `modelAdvisor.ts` | Finds models already on the computer; detects the hardware and suggests models that fit |
+| `service/actionGate.ts`, `preflight.ts` | Approvals and up-front questions |
+| `service/chromeAgent.ts`, `chromeTab.ts` | Service side of the extension bridge |
+| `service/headlessBrowser.ts` | Windowless browser for scheduled runs and private research reads |
+| `service/secretStore.ts` | Password encryption with the OS credential store, and reading 0.1.x passwords |
+| `service/setupServer.ts` | The setup page, served on 127.0.0.1 with a one-time token |
+| `service/toolSandbox.ts` | Sandboxed script runner |
 | `chrome/extension/` | The MV3 extension; `chrome/host/host.cjs` is the native messaging host |
-| `src/` | React UI for the app window and the side panel |
+| `src/` | React UI for the side panel (`src/panel.tsx`) |
+| `scripts/package.mjs` | Builds the installers |
+| `tests/eval/` | Real-model eval of hard requests (`npm run test:eval`) |
 
 ## Limitations
 
-- **Windows and Linux are newer.** The automated tests run on all three, but day-to-day use has mostly been on macOS. On Windows the agent cannot run scripts (no sandbox yet). Importing saved passwords from Edge or Chrome, and reading old `.doc` and `.rtf` resumes, work only on macOS; use PDF or `.docx` elsewhere. "Sign in with Chrome" needs Google Chrome itself installed.
+- **Windows and Linux are newer.** The automated tests run on all three, but day-to-day use has mostly been on macOS. On Windows the agent cannot run scripts (no sandbox yet). Reading old `.doc` and `.rtf` resumes works only on macOS; use PDF or `.docx` elsewhere.
+- **Scheduled tasks need the service running.** It starts when you open the panel, or at log-in if you turn that on. A schedule that comes due while it is off runs the next time it starts.
 - **Linux without a keyring stores passwords unencrypted.** Encryption needs GNOME Keyring, KWallet or another Secret Service provider; most desktop installs have one.
 - **Small models plan poorly.** Under ~8B parameters, multi-step tasks often stall.
 - Some features (LinkedIn Easy Apply, course-site crawling) are tuned to specific sites and break when those sites change.

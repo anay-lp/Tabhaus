@@ -2,26 +2,28 @@
   "name": "tabhaus",
   "version": "0.1.5",
   "description": "A private AI agent for your browser side panel, powered by a local model you choose",
-  "main": "dist-electron/main.js",
+  "main": "dist-service/main.js",
   "scripts": {
-    "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && node scripts/dev-electron.mjs\"",
-    "build": "tsc && tsc -p tsconfig.main.json && vite build && vite build -c vite.panel.config.ts",
-    "start": "npm run build && electron .",
+    "dev": "concurrently \"vite build -c vite.panel.config.ts --watch\" \"node scripts/dev-service.mjs\"",
+    "build": "tsc && tsc -p tsconfig.main.json && vite build -c vite.panel.config.ts",
+    "start": "npm run build && node dist-service/main.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit",
     "test": "npm run typecheck && npm run build && npm run test:unit && npm run test:e2e",
     "test:unit": "node --test tests/unit/*.test.cjs",
-    "test:e2e": "node --test --test-concurrency=1 --test-timeout=900000 tests/e2e/app.test.mjs",
+    "test:e2e": "node --test --test-concurrency=1 --test-timeout=900000 tests/e2e/app.test.mjs tests/e2e/extension.test.mjs",
     "test:live": "node --test --test-concurrency=1 --test-timeout=600000 tests/e2e/live.test.mjs",
     "build:extension": "vite build -c vite.panel.config.ts",
     "test:extension": "node --test --test-timeout=180000 tests/e2e/extension.test.mjs",
-    "dist": "npm run build && electron-builder --publish never",
+    "dist": "npm run build && node scripts/package.mjs",
     "test:eval": "node --test --test-concurrency=1 --test-timeout=600000 tests/eval/hardTasks.eval.mjs"
   },
   "dependencies": {
     "node-llama-cpp": "^3.22.3",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
-    "playwright": "^1.49.0"
+    "playwright": "^1.49.0",
+    "pngjs": "^7.0.0",
+    "jpeg-js": "^0.4.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
@@ -30,8 +32,6 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "concurrently": "^9.1.0",
-    "electron": "^45.4.1",
-    "electron-builder": "^26.18.0",
     "lucide-react": "^0.460.0",
     "postcss": "^8.4.49",
     "react": "^18.3.1",
@@ -39,7 +39,7 @@
     "tailwindcss": "^3.4.15",
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
-    "wait-on": "^8.0.1"
+    "@types/pngjs": "^6.0.5"
   },
   "license": "MIT",
   "author": {
@@ -51,101 +51,12 @@
     "type": "git",
     "url": "https://github.com/anay-lp/tabhaus.git"
   },
-  "build": {
+  "engines": {
+    "node": ">=22"
+  },
+  "tabhaus": {
     "appId": "com.anaylp.ingle",
     "productName": "Tabhaus",
-    "directories": {
-      "output": "release"
-    },
-    "npmRebuild": false,
-    "files": [
-      "package.json",
-      "dist/**",
-      "dist-electron/**",
-      "!dist-electron/**/*.map",
-      "chrome/extension/**",
-      "chrome/host/**",
-      "assets/**",
-      "!node_modules/@node-llama-cpp/*cuda*/**",
-      "!node_modules/@node-llama-cpp/linux-arm*/**",
-      "!node_modules/@node-llama-cpp/win-arm*/**",
-      "!node_modules/node-llama-cpp/llama/llama.cpp/**",
-      "!node_modules/@napi-rs/**",
-      "!node_modules/pdfjs-dist/{web,image_decoders,types,build}/**",
-      "!**/*.map",
-      "!**/*.d.ts",
-      "!**/*.d.mts"
-    ],
-    "asarUnpack": [
-      "chrome/**",
-      "node_modules/node-llama-cpp/bins/**",
-      "node_modules/node-llama-cpp/llama/localBuilds/**",
-      "node_modules/@node-llama-cpp/**",
-      "node_modules/pdfjs-dist/**",
-      "node_modules/playwright-core/**"
-    ],
-    "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "arm64",
-            "x64"
-          ]
-        }
-      ],
-      "icon": "assets/icon.png",
-      "category": "public.app-category.productivity",
-      "identity": "-",
-      "hardenedRuntime": false,
-      "gatekeeperAssess": false,
-      "artifactName": "Tabhaus-${version}-mac-${arch}.${ext}"
-    },
-    "dmg": {
-      "artifactName": "Tabhaus-${version}-mac-${arch}.${ext}"
-    },
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "assets/icon.png",
-      "artifactName": "Tabhaus-Setup-${version}.${ext}"
-    },
-    "nsis": {
-      "oneClick": true,
-      "perMachine": false,
-      "runAfterFinish": true,
-      "artifactName": "Tabhaus-Setup-${version}.${ext}"
-    },
-    "linux": {
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "deb",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "assets/icon.png",
-      "category": "Utility",
-      "maintainer": "anay-lp <360429047+anay-lp@users.noreply.github.com>",
-      "artifactName": "Tabhaus-${version}-linux-${arch}.${ext}"
-    },
-    "deb": {
-      "depends": [
-        "bubblewrap"
-      ]
-    }
+    "node": "22"
   }
 }
