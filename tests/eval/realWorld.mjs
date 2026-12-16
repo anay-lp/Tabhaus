@@ -38,6 +38,14 @@ export const TASKS = [
     prompt: 'apply to the junior frontend developer job on this page',
     reply: 'Name: Sam Tester. Email: sam.tester@example.com. Phone: 555-0100. LinkedIn: https://www.linkedin.com/in/sam-tester-example. 2 years of React experience. Authorized to work in the US, no sponsorship needed.',
   },
+  // Same kinds of question with other routes, dates, trips, makes, models, years and places, so the live
+  // listing code is shown to work in general and not only for the first two prompts.
+  { id: 'flight-nonstop', prompt: 'find the cheapest nonstop flight from Chicago to Miami on February 14, 2027' },
+  { id: 'flight-roundtrip', prompt: 'what is the cheapest round trip flight from Seattle to Denver leaving March 5, 2027 and coming back March 8, 2027?' },
+  { id: 'car-f150', prompt: 'find the cheapest 2021 Ford F-150 for sale in Florida' },
+  { id: 'car-model3', prompt: 'find the cheapest 2023 Tesla Model 3 for sale that can be shipped to Ohio' },
+  // Asked twice to one service: the second answer must come from a fresh search, not the first answer.
+  { id: 'repeat', repeat: 2, prompt: 'find the cheapest one-way flight from Boston to Orlando on January 23, 2027' },
   { id: 'vendorform', page: '/vendor-form', prompt: 'fill out my opened accounting form for Apple Inc. using details from the internet. Do not submit it' },
 ];
 
@@ -201,7 +209,15 @@ for (const task of tasks) {
   let app = await start();
   try {
     console.log(`\n=== ${task.id}: ${task.prompt}`);
-    const r = await run(app, task).catch(async (err) => {
+    const once = () => run(app, task);
+    const twice = async () => {
+      const a = await once();
+      const b = await once();
+      const reads = (x) => x.log.filter((l) => /^action: (Read:|Searching:)/.test(l)).length;
+      // Fresh means the second run searched and read pages again in the same service.
+      return { ...b, first: { output: a.output, seconds: a.seconds, reads: reads(a) }, reads: reads(b), fresh: reads(b) > 0 };
+    };
+    const r = await (task.repeat ? twice() : once()).catch(async (err) => {
       if (!err.notStarted) throw err;
       console.log(`[did not start] ${err.message}\n${app.out.join('').slice(-3000)}`);
       results.push({ id: task.id, prompt: task.prompt, status: 'did-not-start', output: err.message, serviceLog: app.out.join('').slice(-6000) });
@@ -212,6 +228,7 @@ for (const task of tasks) {
     results.push(r);
     console.log(`[${r.status}, ${r.seconds}s] ${r.output}`);
     if (r.cards.length) console.log('Cards:', r.cards.map((c) => c.text.slice(0, 300)).join('\n---\n'));
+    if (r.first) console.log(`First run (${r.first.seconds}s, ${r.first.reads} searches/reads): ${r.first.output}\nSecond run searched again: ${r.fresh} (${r.reads} searches/reads)`);
     if (r.fields) console.log('Fields:', JSON.stringify(r.fields), 'Submitted:', JSON.stringify(r.submitted));
   } catch (err) {
     results.push({ id: task.id, prompt: task.prompt, status: 'crash', output: String(err?.stack ?? err) });

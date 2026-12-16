@@ -417,7 +417,6 @@ test('research: live listing pages for dated flights and cars for sale', () => {
   assert.equal(f.length, 1);
   assert.match(f[0].url, /^https:\/\/www\.google\.com\/travel\/flights\?q=find%20the%20cheapest/);
   const c = research.directSources('find me the cheapest 2024 Cadillac Escalade for sale in the US that is in Montana or can be shipped there');
-  assert.equal(c.length, 1);
   const u = new URL(c[0].url);
   assert.equal(u.hostname, 'www.cars.com');
   assert.deepEqual([u.searchParams.get('makes[]'), u.searchParams.get('models[]'), u.searchParams.get('year_min'), u.searchParams.get('sort')], ['cadillac', 'cadillac-escalade', '2024', 'list_price']);
@@ -438,6 +437,14 @@ test('research: live listing pages for dated flights and cars for sale', () => {
   assert.ok(research.isBlockedPage({ title: 'Just a moment...', text: 'Checking your browser' }));
   assert.ok(research.isBlockedPage({ title: 'Cars.com', text: 'Verify you are human by completing the action below.' }));
   assert.ok(!research.isBlockedPage({ title: 'New and used 2024 Cadillac Escalade for sale', text: '$55,430\nUsed 2024 Cadillac Escalade Luxury' }));
+  // Not tuned to one car: two-word models, Cars.com's "_" slugs, and listings near a named state.
+  const model = (q) => research.directSources(q).map((h) => new URL(h.url).searchParams.get('models[]'));
+  assert.deepEqual(model('cheapest 2023 Tesla Model 3 for sale'), ['tesla-model_3']);
+  assert.deepEqual(model('cheapest 2021 Ford F-150 for sale in Florida'), ['ford-f_150', 'ford-f_150']);
+  assert.deepEqual(model('cheapest 2019 Jeep Grand Cherokee for sale'), ['jeep-grand_cherokee']);
+  assert.deepEqual(model('cheapest 2022 Toyota Tacoma for sale that can be shipped to Texas'), ['toyota-tacoma']);
+  assert.equal(new URL(research.directSources('cheapest 2021 Ford F-150 for sale in Florida')[1].url).searchParams.get('zip'), '34785');
+  assert.equal(c.length, 2);
   assert.equal(c[0].priceFirst, true);
   assert.equal(f[0].priceFirst, undefined);
   assert.deepEqual(research.listingBlocks('Lowest price\n$55,430\n$5.1K\n50,937 mi.\nEst. $1,014/mo\nUsed 2024 Cadillac Escalade Luxury\nGreat Deal\nBMW of Little Rock\nLittle Rock, AR\nCheck Availability\n$55,883\n60,661 mi.\nHuston GMC'), ['$55,430, 50,937 mi., Used 2024 Cadillac Escalade Luxury, BMW of Little Rock, Little Rock, AR', '$55,883, 60,661 mi., Huston GMC']);

@@ -160,6 +160,20 @@ const nextDay = (iso: string) => {
   return t.toISOString().slice(0, 10);
 };
 
+/** A ZIP code near the middle of each state and a radius that covers most of it, for "for sale in <state>". */
+const STATE_ZIP: Record<string, [string, number]> = {
+  alabama: ['35111', 200], alaska: ['99501', 500], arizona: ['85541', 250], arkansas: ['72001', 200], california: ['93610', 500],
+  colorado: ['80421', 250], connecticut: ['06416', 75], delaware: ['19934', 75], florida: ['34785', 400], georgia: ['31015', 200],
+  hawaii: ['96813', 250], idaho: ['83631', 300], illinois: ['62521', 250], indiana: ['46168', 200], iowa: ['50021', 200],
+  kansas: ['67449', 250], kentucky: ['40601', 250], louisiana: ['71301', 200], maine: ['04330', 200], maryland: ['21037', 150],
+  massachusetts: ['01527', 100], michigan: ['48821', 300], minnesota: ['56301', 250], mississippi: ['39042', 200], missouri: ['65101', 250],
+  montana: ['59645', 400], nebraska: ['68862', 300], nevada: ['89310', 350], 'new hampshire': ['03301', 100], 'new jersey': ['08540', 100],
+  'new mexico': ['87035', 250], 'new york': ['13088', 250], 'north carolina': ['27330', 250], 'north dakota': ['58501', 250], ohio: ['43015', 200],
+  oklahoma: ['73801', 250], oregon: ['97754', 250], pennsylvania: ['17013', 200], 'rhode island': ['02903', 50], 'south carolina': ['29135', 150],
+  'south dakota': ['57501', 250], tennessee: ['37130', 300], texas: ['76531', 500], utah: ['84624', 250], vermont: ['05602', 100],
+  virginia: ['23901', 250], washington: ['98837', 250], 'west virginia': ['26601', 150], wisconsin: ['54481', 200], wyoming: ['82501', 250],
+};
+
 /**
  * Live listing pages for questions that articles cannot answer: a flight on a given day, or a car of a given
  * year for sale. Fare roundups and "cheap flights from $49" pages are about other dates; the search itself is not.
@@ -187,16 +201,35 @@ export function directSources(question: string): SearchHit[] {
       about: `Live Google Hotels results for ${hotel[1]}, checking in ${checkIn} and out ${out}. Every nightly price on it is for those dates.`,
     });
   }
-  const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)`, 'i').exec(q);
+  const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)(?:\\s+([a-z0-9][a-z0-9-]*))?`, 'i').exec(q);
   if (car && LISTINGS.test(q)) {
     const make = { chevy: 'chevrolet', vw: 'volkswagen', mercedes: 'mercedes-benz' }[car[2].toLowerCase()] ?? car[2].toLowerCase().replace(/\s+/g, '_');
-    const model = `${make}-${car[3].toLowerCase()}`;
+    // Two-word models ("Model 3", "Grand Cherokee", "Silverado 1500"); Cars.com writes spaces and hyphens as "_".
+    const first = car[3].toLowerCase();
+    const second = car[4]?.toLowerCase();
+    const two = second && !/^(in|at|on|to|for|or|near|of|by|and|with|from|that|under|over)$/.test(second) &&
+      (/^(model|grand|range|santa|crown|town|land|grand)$/.test(first) || /^(\d{1,4}|[a-z]\d{0,2}|hd)$/.test(second));
+    const name = two ? `${car[3]} ${car[4]}` : car[3];
+    const model = `${make}-${name.toLowerCase().replace(/[\s-]+/g, '_')}`;
+    const base = `https://www.cars.com/shopping/results/?makes[]=${encodeURIComponent(make)}&models[]=${encodeURIComponent(model)}&year_min=${car[1]}&year_max=${car[1]}&stock_type=all&sort=list_price`;
     hits.push({
-      title: `Cars.com: ${car[1]} ${car[2]} ${car[3]} for sale nationwide, cheapest first`,
-      url: `https://www.cars.com/shopping/results/?makes[]=${encodeURIComponent(make)}&models[]=${encodeURIComponent(model)}&year_min=${car[1]}&year_max=${car[1]}&stock_type=all&maximum_distance=all&sort=list_price`,
-      about: `Live Cars.com listings of ${car[1]} ${car[2]} ${car[3]} for sale anywhere in the US, cheapest first. Every listing on it is that year and model.`,
+      title: `Cars.com: ${car[1]} ${car[2]} ${name} for sale nationwide, cheapest first`,
+      url: `${base}&maximum_distance=all`,
+      about: `Live Cars.com listings of ${car[1]} ${car[2]} ${name} for sale anywhere in the US, cheapest first. Every listing on it is that year and model.`,
       priceFirst: true,
     });
+    // "In Florida" (and not "shipped to Florida"): also the listings near that state, since the cheapest
+    // nationwide five are rarely there. The answer must still check each listing's place.
+    const state = new RegExp(`\\b(?:in|near|around|located in|within)\\s+(${Object.keys(STATE_ZIP).join('|')})\\b`, 'i').exec(q);
+    if (state) {
+      const st = state[1].toLowerCase();
+      hits.push({
+        title: `Cars.com: ${car[1]} ${car[2]} ${name} near ${state[1]}, cheapest first`,
+        url: `${base}&zip=${STATE_ZIP[st][0]}&maximum_distance=${STATE_ZIP[st][1]}`,
+        about: `Live Cars.com listings of ${car[1]} ${car[2]} ${name} within ${STATE_ZIP[st][1]} miles of the middle of ${state[1]}, cheapest first. Some may be just over the state line: check each listing's city and state.`,
+        priceFirst: true,
+      });
+    }
   }
   return hits;
 }
