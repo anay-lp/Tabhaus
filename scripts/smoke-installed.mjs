@@ -125,6 +125,17 @@ fs.rmSync(urlFile, { force: true });
 const first = start(urlFile);
 const up = await until(() => control('ping'), 60_000);
 check('service starts', Boolean(up), up ? JSON.stringify(up) : first.out.join('').slice(-1500));
+if (!up) {
+  // What went wrong: the service's own log, and what the bundled Node.js prints when run in the foreground.
+  const log = path.join(userData, 'service.log');
+  console.log(`exit code: ${first.p.exitCode}\n--- service.log ---\n${fs.existsSync(log) ? fs.readFileSync(log, 'utf8').slice(-3000) : '(none)'}`);
+  const node = win ? path.join(path.dirname(real), 'node.exe') : mac ? path.resolve(path.dirname(real), '../Resources/node') : path.join(path.dirname(real), 'node');
+  try {
+    console.log(execFileSync(node, [path.join(appDir, 'dist-service', 'main.js'), '--background'], { encoding: 'utf8', timeout: 8000, stdio: 'pipe' }));
+  } catch (e) {
+    console.log(`--- foreground run ---\n${e.stdout ?? ''}${e.stderr ?? ''}${e.message}`);
+  }
+}
 
 const url = await until(() => fs.existsSync(urlFile) && fs.readFileSync(urlFile, 'utf8'), 20_000);
 check('setup page is served', Boolean(url), url || 'no address');
