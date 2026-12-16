@@ -47,7 +47,7 @@ jobs:
           Start-Process -Wait -FilePath "$env:LOCALAPPDATA\Programs\Tabhaus\Uninstall.exe" -ArgumentList '/S'
           Start-Sleep 5
           if (Test-Path "$env:LOCALAPPDATA\Programs\Tabhaus\Tabhaus.exe") { throw 'Uninstall left Tabhaus.exe behind' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: smoke-windows, path: smoke-output, if-no-files-found: ignore }
 
@@ -78,7 +78,7 @@ jobs:
           codesign --verify --deep /Applications/Tabhaus.app
       - name: Smoke test the installed app
         run: node scripts/smoke-installed.mjs /Applications/Tabhaus.app/Contents/MacOS/Tabhaus mac-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke-mac-${{ matrix.arch }}
@@ -105,6 +105,6 @@ jobs:
       - name: Smoke test the .deb install
         if: always()
         run: node scripts/smoke-installed.mjs /opt/Tabhaus/tabhaus linux-deb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: smoke-linux, path: smoke-output, if-no-files-found: ignore }
