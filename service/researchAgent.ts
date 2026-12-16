@@ -444,7 +444,7 @@ export function checkPostings(question: string, pages: ResearchSource[], now = n
     const level = !junior ? 'yes' : /\b(senior|sr\.?|lead|principal|staff|mid)\b/i.test(title) || (years && Number(years[1]) >= 3) ? 'no' : JUNIOR.test(title) || /\b(entry[- ]level|new grads?|new graduates?|recent grad(uate)?s?|no experience|early[- ]career|0\s*[-–—to]+\s*[1-3] years|1\s*[-–—to]+\s*[2-3] years)\b/i.test(body) || (years && Number(years[1]) <= 2) ? 'yes' : 'unknown';
     const head = `${title}\n${p.job?.place ?? ''}\n${t.slice(0, 2500)}`;
     const place = remote ? tri(p.job?.remote || /\bremote\b/i.test(head) ? true : null) : city ? tri(head.includes(city) ? true : null) : 'yes';
-    return { title: `${title}${p.job?.company ? ` at ${p.job.company}` : ''}`, url: p.url, date, fresh, level, place, fits: fresh === 'yes' && level === 'yes' && place === 'yes' && postingScore(question, `${title} ${t.slice(0, 1500)}`) > 0, maybe: fresh === 'yes' && level === 'unknown' && place !== 'no' && postingScore(question, `${title} ${t.slice(0, 1500)}`) > 0 };
+    return { title: `${title}${p.job?.company ? ` at ${p.job.company}` : ''}`, url: p.url, date, fresh, level, place, fits: fresh === 'yes' && level === 'yes' && place === 'yes' && postingScore(question, title) > 0, maybe: fresh === 'yes' && level === 'unknown' && place !== 'no' && postingScore(question, title) > 0 };
   });
 }
 
@@ -596,9 +596,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   // A compared name whose page was blocked or empty: open its next search results until one reads.
   for (const [i, name] of each.entries()) {
     const has = (p: { title: string; url: string; text: string }) => `${p.title} ${p.url} ${p.text.slice(0, 3000)}`.toLowerCase().includes(name.toLowerCase());
-    if (readable.some(has)) continue;
     const wiki = { title: `${name} - Wikipedia`, url: `https://en.wikipedia.org/wiki/${encodeURIComponent(name.replace(/\s+/g, '_'))}` };
-    for (const hit of [...(results[i] ?? []).filter((h) => !picked.slice(0, max + 2).some((p) => p.url === h.url)).slice(0, 3), wiki]) {
+    // Wikipedia for each compared name (founding year, headquarters, leaders), plus search results if nothing read.
+    const tries = readable.some(has) ? [wiki] : [...(results[i] ?? []).filter((h) => !picked.slice(0, max + 2).some((p) => p.url === h.url)).slice(0, 3), wiki];
+    for (const hit of tries) {
       if (o.signal.aborted) break;
       const page = await readPageIsolated(hit.url, o.signal).catch(() => null);
       if (page && !isBlockedPage(page) && has(page)) {
@@ -627,7 +628,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     for (let i = 0; i < ranked.length && i < 14 && got < 10 && fits < 3 && !o.signal.aborted; i += 4) {
       const opened = await pool(ranked.slice(i, i + 4), 4, async (l) => {
         const page = await readPageIsolated(l.split(' -> ')[1], o.signal).catch(() => null);
-        return page && !isBlockedPage(page) && !/^(sign in|log in|join linkedin|linkedin login)/i.test(page.title) ? { ...page, title: `${l.split(' -> ')[0]} (posting)` } : null;
+        return page && !isBlockedPage(page) && !/\b(sign in|log in|sign up|join linkedin|login)\b/i.test(page.title) && !/linkedin\.com\/?($|\?|login|authwall|signup)/i.test(page.url) ? { ...page, title: `${l.split(' -> ')[0]} (posting)` } : null;
       });
       for (const page of opened) {
         if (!page) continue;
@@ -726,6 +727,13 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     linked = linked
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (allowed.has(u) && !/^https?:\/\/[^/]+\/?$/.test(u) ? m : t))
       .replace(/(?<![(<])https?:\/\/[^\s)\]]+/g, (u) => (allowed.has(u) ? u : '(link not copied correctly)'));
+    // A mistyped address on a line naming a posting found on a page: put that posting's real address there.
+    const byTitle = used.flatMap((u) => (u.links ?? '').split('\n')).map((l) => l.split(' -> ')).filter((x) => x[1] && x[0].length >= 12);
+    linked = linked.split('\n').map((line) => {
+      if (!/link not copied correctly|no link/i.test(line)) return line;
+      const hit = byTitle.find(([t]) => line.toLowerCase().includes(t.toLowerCase().slice(0, 40)));
+      return hit ? line.replace(/\(link not copied correctly\)|no link provided[^.]*\.?/i, `[link](${hit[1]})`) : line;
+    }).join('\n');
     const checked = checkPostings(topic, used.filter((u) => / \(posting\)$/.test(u.title)));
     const fit = checked.filter((c) => c.fits);
     const line = (c: PostingCheck) => `- [${c.title.replace(/[[\]]/g, '')}](${c.url}): posted ${c.date || 'date not shown'}`;
@@ -735,9 +743,9 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       (maybe.length ? `## Might fit (check the level)\n\nRight date and place; the posting does not say what level it is:\n\n${maybe.slice(0, 5).map(line).join('\n')}\n\n` : '');
     // Opened postings (by their address or job number, not title) are not listed again as "not opened".
     const idOf = (u: string) => (/(\d{5,})/.exec(u)?.[1] ?? u.split('?')[0]).toLowerCase();
-    const openedIds = new Set(checked.map((c) => idOf(c.url)));
+    const openedIds = new Set([...checked.map((c) => idOf(c.url)), ...used.filter((u) => / \(posting\)$/.test(u.title)).map((u) => idOf(u.url))]);
     const titlesSeen = new Set(checked.map((c) => c.title.toLowerCase()));
-    const others = [...new Set(found)].filter((l) => postingScore(topic, l.split(' -> ')[0]) > 0 && !openedIds.has(idOf(l.split(' -> ')[1])) && !titlesSeen.has(l.split(' -> ')[0].toLowerCase()) && (titlesSeen.add(l.split(' -> ')[0].toLowerCase()), true));
+    const others = [...new Set(found)].filter((l) => postingScore(topic, l.split(' -> ')[0]) > 0 && !/\bjobs\b/i.test(l.split(' -> ')[0]) && !SEARCH_PAGE.test(l.split(' -> ')[1]) && !openedIds.has(idOf(l.split(' -> ')[1])) && !titlesSeen.has(l.split(' -> ')[0].toLowerCase()) && (titlesSeen.add(l.split(' -> ')[0].toLowerCase()), true));
     if (others.length) postings = `\n\n## More postings found (not opened)\n\n${others.slice(0, 8).map((l) => `- [${l.split(' -> ')[0].replace(/[[\]]/g, '')}](${l.split(' -> ')[1]})`).join('\n')}`;
     // The model sometimes says "none fit" beside postings code has checked: that line would mislead.
     // The model's own "none fit" verdict is wrong too often beside code's checks: when postings were checked,
@@ -763,5 +771,5 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   linked = cheapest + linked;
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
   const missed = missedLive.length ? `\n\n**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load), so this may not be the cheapest available.` : '';
-  return { output: `${linked}${postings}${missed}\n\n## Sources\n\n${list}`, sources: used };
+  return { output: `${missed ? `${missed.trim()}\n\n` : ''}${linked}${postings}\n\n## Sources\n\n${list}`, sources: used };
 }
