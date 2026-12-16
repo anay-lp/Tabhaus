@@ -1,6 +1,6 @@
 import { askRole, askRoleJson, type RoutingSettings } from './modelRouter';
 import { safeExecute } from './agentVisuals';
-import { scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } from './agentContext';
+import { HUMAN_CHECK, scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } from './agentContext';
 import { safeHttpUrl } from './browserLoop';
 import { withIsolatedPage } from './headlessBrowser';
 
@@ -292,6 +292,14 @@ export function listingBlocks(text: string, max = 5): string[] {
   return out;
 }
 
+/** A bot wall or access-denied page instead of the site's content. */
+export function isBlockedPage(page: { title: string; text: string }): boolean {
+  return (
+    /^(just a moment|attention required|access denied|are you a robot|robot or human|pardon our interruption|security check)\b/i.test(page.title.trim()) ||
+    (page.text.length < 1500 && (HUMAN_CHECK.test(page.text) || /\b(access (to this page has been )?denied|enable javascript and cookies to continue)\b/i.test(page.text)))
+  );
+}
+
 /** Drops citations to sources that do not exist. */
 export function cleanCitations(md: string, count: number): string {
   return md.replace(/\s?\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\](?!\()/g, (_m, nums: string) => {
@@ -385,19 +393,30 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   }
   // Live listings for the exact request go first: they are the only pages that can answer it for that date.
   const direct = directSources(topic);
-  picked.unshift(...direct.filter((d) => !picked.some((p) => p.url === d.url)));
+  // A search result on the same live site (an undated Google Hotels page) would pass its prices off as the asked date's.
+  const liveSite = (u: string) => /google\.com\/travel\/(flights|search|hotels)|cars\.com\/shopping/.exec(u)?.[0] ?? '';
+  const liveSites = new Set(direct.map((d) => liveSite(d.url)).filter(Boolean));
+  for (let i = picked.length - 1; i >= 0; i--) if (liveSites.has(liveSite(picked[i].url))) picked.splice(i, 1);
+  picked.unshift(...direct);
   if (!picked.length) throw new Error('Web search returned no results. Check the internet connection and try again.');
 
+  const missedLive: string[] = [];
   o.progress(`Reading ${Math.min(picked.length, max + 2)} pages`);
   const pages = await pool(picked.slice(0, max + 2), 4, async (hit) => {
     const live = direct.includes(hit);
-    const page = await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
+    let page = await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
+    // "Just a moment..." and other human checks are not the site's content.
+    if (page && isBlockedPage(page)) {
+      o.log('warn', `${new URL(hit.url).hostname} showed a human check, so it was skipped`);
+      page = null;
+    }
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
+    else if (live) missedLive.push(hit.title.split(':')[0]);
     return page ? ({ ...page, title: page.title || hit.title, about: live ? hit.about : undefined, priceFirst: live && hit.priceFirst } as ResearchSource) : null;
   });
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
-  const relevant = readable.filter((p) => onTopic(topic, p) || direct.some((d) => d.url === p.url) || /google\.com\/travel|cars\.com\/shopping/.test(p.url));
+  const relevant = readable.filter((p) => onTopic(topic, p) || !!p.about);
   const sources = (relevant.length ? relevant : readable).slice(0, max);
   if (!sources.length) throw new Error('Found results, but none of the pages could be read.');
 
@@ -452,13 +471,15 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
-      { role: 'user', content: `NOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
+      { role: 'user', content: `NOW: ${new Date().toString()}\n\nNOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],
     { signal: o.signal, maxTokens: 1300, temperature: 0.1 }
   );
   const body = ensureCitations(cleanCitations(draft.replace(/\n#+\s*(sources|references)\b[\s\S]*$/i, '').trim(), used.length), notes);
   const list = used.map((s, i) => `${i + 1}. [${s.title.replace(/[[\]]/g, '').slice(0, 110)}](${s.url})`).join('\n');
-  return { output: `${body}\n\n## Sources\n\n${list}`, sources: used };
+  // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
+  const missed = missedLive.length ? `\n\n**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load), so this may not be the cheapest available.` : '';
+  return { output: `${body}${missed}\n\n## Sources\n\n${list}`, sources: used };
 }
