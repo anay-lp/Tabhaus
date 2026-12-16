@@ -10,6 +10,8 @@ export interface ResearchSource {
   text: string;
   /** For a live search page: exactly what it searched for, since the page itself often leaves out the year. */
   about?: string;
+  /** Each listing starts with its price, then its details on the following lines (Cars.com). */
+  priceFirst?: boolean;
 }
 
 export interface ResearchOptions {
@@ -35,6 +37,7 @@ export interface SearchHit {
   title: string;
   url: string;
   about?: string;
+  priceFirst?: boolean;
 }
 
 export function parseSearchHtml(html: string): SearchHit[] {
@@ -192,6 +195,7 @@ export function directSources(question: string): SearchHit[] {
       title: `Cars.com: ${car[1]} ${car[2]} ${car[3]} for sale nationwide, cheapest first`,
       url: `https://www.cars.com/shopping/results/?makes[]=${encodeURIComponent(make)}&models[]=${encodeURIComponent(model)}&year_min=${car[1]}&year_max=${car[1]}&stock_type=all&maximum_distance=all&sort=list_price`,
       about: `Live Cars.com listings of ${car[1]} ${car[2]} ${car[3]} for sale anywhere in the US, cheapest first. Every listing on it is that year and model.`,
+      priceFirst: true,
     });
   }
   return hits;
@@ -266,6 +270,24 @@ export function priceLines(text: string, max = 12): string[] {
   const out: string[] = [];
   for (let i = 0; i < lines.length && out.length < max; i++) {
     if (/\$\s?\d/.test(lines[i])) out.push(`${i > 0 && !/\$\s?\d/.test(lines[i - 1]) ? `${lines[i - 1]} ` : ''}${lines[i]}`.slice(0, 300));
+  }
+  return out;
+}
+
+/**
+ * Listing pages (Cars.com and the like) put a bare price on its own line, then the item's details on the
+ * lines after it. Groups each price with its details, dropping discount badges and monthly estimates.
+ */
+export function listingBlocks(text: string, max = 5): string[] {
+  const lines = text.split('\n').map((l) => l.trim());
+  const price = /^\$\s?\d{1,3}(,\d{3})+(\.\d\d)?$|^\$\s?\d{2,6}(\.\d\d)?$/;
+  const noise = /^\$[\d.]+K$|\/mo\b|^(check availability|great deal|good deal|fair deal|high demand|price drop|save|sponsored|new|used)$/i;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length && out.length < max; i++) {
+    if (!price.test(lines[i])) continue;
+    const parts = [lines[i]];
+    for (let j = i + 1; j < lines.length && j <= i + 10 && !price.test(lines[j]); j++) if (lines[j] && !noise.test(lines[j])) parts.push(lines[j]);
+    if (parts.length >= 2) out.push(parts.join(', ').slice(0, 280));
   }
   return out;
 }
@@ -371,7 +393,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const live = direct.includes(hit);
     const page = await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
-    return page ? ({ ...page, title: page.title || hit.title, about: live ? hit.about : undefined } as ResearchSource) : null;
+    return page ? ({ ...page, title: page.title || hit.title, about: live ? hit.about : undefined, priceFirst: live && hit.priceFirst } as ResearchSource) : null;
   });
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
@@ -403,6 +425,9 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       let facts = groundedFacts(n.facts, s.about ? `${s.text}\n${s.about}` : s.text);
       // A live listing that the model could not summarize still has its prices: pass those lines on as they are.
       if (!facts.length && s.about) facts = priceLines(s.text);
+      // Listing pages split each car or room over many short lines; small models lose the first ones.
+      // The top listings, in the page's own order, always reach the answer.
+      if (s.priceFirst) facts = [...listingBlocks(s.text).map((b, j) => `Listing ${j + 1} in the page's order: ${b}`), ...facts].slice(0, 14);
       if (facts.length) {
         used.push(s);
         notes.push(`[${used.length}] ${s.title}${s.about ? `\n(${s.about})` : ''}\n${facts.map((f) => `- ${f}`).join('\n')}`);
@@ -427,7 +452,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],

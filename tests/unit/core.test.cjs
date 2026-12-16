@@ -435,6 +435,9 @@ test('research: live listing pages for dated flights and cars for sale', () => {
   assert.match(f[0].about, /2027-01-02/);
   assert.deepEqual(research.groundedFacts(['Frontier, $395 on January 2, 2027'], `Sat, Jan 2\nFrontier $395\n${f[0].about}`), ['Frontier, $395 on January 2, 2027']);
   assert.deepEqual(research.groundedFacts(['Frontier, $395 on January 2, 2027'], 'Sat, Jan 2\nFrontier $395'), []);
+  assert.equal(c[0].priceFirst, true);
+  assert.equal(f[0].priceFirst, undefined);
+  assert.deepEqual(research.listingBlocks('Lowest price\n$55,430\n$5.1K\n50,937 mi.\nEst. $1,014/mo\nUsed 2024 Cadillac Escalade Luxury\nGreat Deal\nBMW of Little Rock\nLittle Rock, AR\nCheck Availability\n$55,883\n60,661 mi.\nHuston GMC'), ['$55,430, 50,937 mi., Used 2024 Cadillac Escalade Luxury, BMW of Little Rock, Little Rock, AR', '$55,883, 60,661 mi., Huston GMC']);
   assert.deepEqual(research.priceLines('2024 Cadillac Escalade Luxury\n$55,430\n50,937 mi.\nBMW of Little Rock\nfoo $1\n'), ['2024 Cadillac Escalade Luxury $55,430', 'BMW of Little Rock foo $1']);
 });
 
