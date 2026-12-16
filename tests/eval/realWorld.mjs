@@ -36,7 +36,10 @@ export const TASKS = [
     id: 'apply',
     page: '/jobs',
     prompt: 'apply to the junior frontend developer job on this page',
-    reply: 'Name: Sam Tester. Email: sam.tester@example.com. Phone: 555-0100. LinkedIn: https://www.linkedin.com/in/sam-tester-example. 2 years of React experience. Authorized to work in the US, no sponsorship needed.',
+    // Made-up details for the practice form, matched to the intake card's questions by their labels.
+    answers: [[/first name/i, 'Sam'], [/last name/i, 'Tester'], [/e-?mail/i, 'sam.tester@example.com'], [/phone/i, '555-0100'], [/city/i, 'Denver'],
+      [/linkedin/i, 'https://www.linkedin.com/in/sam-tester-example'], [/authorized.*us|work in the us/i, 'Yes'], [/canada/i, 'No'], [/sponsorship/i, 'No'],
+      [/kind of work|job interest/i, 'frontend developer'], [/experience/i, '2 years of React']],
   },
   // Same kinds of question with other routes, dates, trips, makes, models, years and places, so the live
   // listing code is shown to work in general and not only for the first two prompts.
@@ -173,9 +176,32 @@ async function run(app, task, timeout = 15 * 60_000) {
       const text = (await card.innerText()).slice(0, 2000);
       const intake = (await card.getAttribute('aria-label')) === 'I need your answer to start';
       cards.push({ at: Math.round((Date.now() - started) / 1000), intake, text });
-      if (intake && task.reply) {
-        await win.fill('[data-testid="approval-card"] textarea, [data-testid="approval-card"] input', task.reply).catch(() => {});
-        await win.click('[data-testid="approval-card"] footer button:first-child');
+      if (intake && (task.reply || task.answers)) {
+        // Every question on the card gets its own answer; one it has no answer for is left for the run to show.
+        const fields = await card.$$eval('label[for]', (ls) => ls.map((l) => ({ id: l.htmlFor, label: l.textContent.replace(/Optional$/, '').trim() })));
+        const unanswered = [];
+        for (const f of fields) {
+          const value = task.answers?.find(([re]) => re.test(f.label))?.[1] ?? (fields.length === 1 ? task.reply : undefined);
+          if (!value) {
+            unanswered.push(f.label);
+            continue;
+          }
+          const box = await card.$(`[id="${f.id}"]`);
+          const tag = box ? await box.evaluate((e) => e.tagName) : '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA') await box.fill(value);
+          else await card.click(`[role="radiogroup"][aria-label="${f.label}"] [role="radio"]:has-text("${value}")`).catch(() => unanswered.push(f.label));
+        }
+        // Choice questions have no label[for]; answer those by their group's name.
+        for (const g of await card.$$eval('[role="radiogroup"]', (gs) => gs.map((x) => x.getAttribute('aria-label')))) {
+          const value = task.answers?.find(([re]) => re.test(g))?.[1];
+          if (value) await card.click(`[role="radiogroup"][aria-label="${g}"] [role="radio"]:has-text("${value}")`).catch(() => unanswered.push(g));
+          else unanswered.push(g);
+        }
+        cards.at(-1).unanswered = unanswered;
+        await win.click('[data-testid="approval-card"] footer button:first-child', { timeout: 5000 }).catch(async () => {
+          cards.at(-1).note = 'Could not start: a required question had no answer';
+          await win.click('[data-testid="approval-card"] button:has-text("Cancel")').catch(() => {});
+        });
       } else {
         // Never approve: no purchase, send or submit happens in this run.
         await win.click('[data-testid="approval-card"] button:has-text("Cancel")').catch(() => {});

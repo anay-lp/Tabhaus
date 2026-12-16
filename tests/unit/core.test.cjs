@@ -762,3 +762,12 @@ test('"my opened form" means the tab the user has open', () => {
   for (const p of ['find an open source accounting app', 'what forms are open to the public'])
     assert.ok(!usesCurrentPage(p), p);
 });
+
+test('jobs: only a search-and-apply goes to LinkedIn; a job on the page or a list of links does not', () => {
+  const e = load('agentEngine.js');
+  assert.equal(e.isLinkedInApplyIntent('apply to 5 finance internships in canada'), true);
+  assert.equal(e.isLinkedInApplyIntent('find remote react jobs and apply to them'), true);
+  for (const p of ['apply to the junior frontend developer job on this page', 'apply to the 3 newest remote junior designer jobs on this board', 'apply to jobs on indeed', 'apply to https://boards.greenhouse.io/acme/jobs/1'])
+    assert.equal(e.isLinkedInApplyIntent(p), false, p);
+  assert.equal(e.isJobWorkflowIntent('find 3 remote junior React developer jobs posted in the last week and give me the links to apply'), false);
+});

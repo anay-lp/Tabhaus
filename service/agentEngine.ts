@@ -68,6 +68,8 @@ export function isActionTaskIntent(text: string): boolean {
 }
 
 export function isJobWorkflowIntent(prompt: string): boolean {
+  // "Find jobs and give me the links" is a search to report on, not applications to send.
+  if (/\b(links?|list|show me|give me|tell me|what are|which)\b/i.test(prompt) && !/\b(and|then)\s+apply\b|\bapply\s+(?:to|for)\s+(them|it|each|all|those|these)\b/i.test(prompt)) return false;
   return (
     /\b(apply\s+(?:to|for)|find\s+(?:\d+\s+)?jobs?|submit\s+applications?|job\s+applications?)\b/i.test(
       prompt
@@ -75,6 +77,17 @@ export function isJobWorkflowIntent(prompt: string): boolean {
     (/\b(apply|application|applications)\b/i.test(prompt) &&
       /\b(jobs?|roles?|positions?|internships?)\b/i.test(prompt))
   );
+}
+
+/**
+ * The built-in LinkedIn Easy Apply run: only for applying to jobs it has to find itself. A job on the page in
+ * front, a link, or another job site is ordinary site work for the browser agent.
+ */
+export function isLinkedInApplyIntent(prompt: string): boolean {
+  if (!isJobWorkflowIntent(prompt)) return false;
+  if (/https?:\/\/|\bhere\b|\b(this|the current|the open(ed)?|my open(ed)?) (page|board|site|job|posting|listing|tab|form|role|position)\b|\bon (this|the) (page|board|site)\b/i.test(prompt)) return false;
+  if (/\b(indeed|greenhouse|lever|workday|glassdoor|ziprecruiter|wellfound|handshake|dice|monster|usajobs)\b/i.test(prompt) && !/\blinkedin\b/i.test(prompt)) return false;
+  return true;
 }
 
 /** Writing a new message to someone. Reading, searching or tidying the inbox is site work for the browser agent. */
@@ -295,7 +308,7 @@ export function resolveQueryTargetUrl(prompt: string, currentUrl?: string): stri
 
   // Job search / application workflows — route directly to targeted search URL
   const isJobWorkflow = isJobWorkflowIntent(prompt);
-  if (isJobWorkflow) {
+  if (isJobWorkflow && (isLinkedInApplyIntent(prompt) || /\bindeed\b/i.test(trimmed))) {
     if (/\bindeed\b/i.test(trimmed)) {
       const p = parseJobWorkflowPrompt(prompt);
       return `https://www.indeed.com/jobs?q=${encodeURIComponent(p.keywords)}${p.location ? `&l=${encodeURIComponent(p.location)}` : ''}`;
@@ -1023,7 +1036,7 @@ Respond with ONLY a JSON object:
     if (isAssignmentWorkflowIntent(prompt)) return runAssignmentWorkflow(ctx);
     if (isPageQuestion(prompt)) return answerFromPage(ctx);
     if (isAccountLoginIntent(prompt)) return this.capture(() => this.handleAccountBatchLogin(prompt, o.settings, o.signal));
-    if (isJobWorkflowIntent(prompt)) return runLinkedInApply(ctx);
+    if (isLinkedInApplyIntent(prompt)) return runLinkedInApply(ctx);
 
     const open = pureOpen(prompt);
     if (open) {
