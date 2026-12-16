@@ -1,6 +1,6 @@
 {
   "name": "tabhaus",
-  "version": "0.1.0",
+  "version": "0.1.5",
   "description": "A private AI agent for your browser side panel, powered by a local model you choose",
   "main": "dist-electron/main.js",
   "scripts": {

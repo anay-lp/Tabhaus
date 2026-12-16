@@ -212,6 +212,8 @@ The eval checks what the model understands before it touches a page: the plan fo
 npm run test:extension   # side panel in a scratch browser profile; AB_BROWSER=/path/to/browser to pick one
 ```
 
+On Linux both suites need a display (`xvfb-run -a npm run test:e2e`) and bubblewrap for the script tests. CI runs them on every pull request, after typecheck, build and unit tests, and fails a build if `npm audit --omit=dev` finds a critical advisory in what ships. Dependabot opens weekly dependency updates. Keep `version` in `package.json` at the latest release; a release tag still sets the installer's version.
+
 Code identifiers still use the project's old name (`agent-browser`, `window.agentBrowser`).
 
 | Path | What it is |
