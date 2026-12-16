@@ -353,7 +353,7 @@ async function gate(ctx: AgentContext, finder: string, mode: 'click' | 'enter', 
   return ctx.approve({
     type: 'form_submit',
     actionSummary: `The agent wants to activate "${label}" on this page (${info.reason}). ${graded ? 'This is graded coursework, so it always asks, even in Turbo. ' : ''}${warning}${
-      label.toLowerCase().split(/\W+/).some((w) => w.length > 3 && ctx.prompt.toLowerCase().includes(w)) ? '' : 'Your request did not mention this. '
+      label.toLowerCase().split(/\W+/).some((w) => w.length > 3 && ctx.prompt.toLowerCase().includes(w.slice(0, 4))) ? '' : 'Your request did not mention this. '
     }Review the page, then approve or cancel.`,
     elementLabel: label,
     previewScreenshot: await previewImage(ctx.wc),
@@ -364,6 +364,8 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
   const { wc, signal } = ctx;
   const history: string[] = [];
   const notes: string[] = [];
+  /** Free-text answers the agent wrote in the user's name, shown on the card before anything is sent. */
+  const drafted: string[] = [];
   const guidance: string[] = [];
   const attempts = new Map<string, number>();
   let actions = 0;
@@ -799,6 +801,7 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           await pressKey(wc, 'Enter');
           await ctx.waitForLoad(8000);
         }
+        if (el.tag === 'textarea' && d.value.trim().length > 30 && !`${ctx.prompt}\n${ctx.memory}`.includes(d.value.trim().slice(0, 30))) drafted.push(`${label}: "${d.value.trim().slice(0, 240)}"`);
         ctx.log('action', `Typed into "${label}"`);
         history.push(`Step ${step}: typed "${d.value.slice(0, 40)}" into "${label}"`);
         break;
@@ -876,7 +879,8 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         if (isCommit && commits.filter((c) => c === commit).length >= 2) {
           return { status: 'failed', output: `I was about to do "${commit}" a third time, so I stopped. Check whether it already went through.\n\n${memory}` };
         }
-        if (!(await gate(ctx, byId(el.id), 'click', label, commits.includes(commit) ? 'I already did this once in this task. ' : ''))) return cancelled(ctx);
+        const wrote = drafted.length ? `I wrote ${drafted.length === 1 ? 'this answer' : 'these answers'} for you, so check ${drafted.length === 1 ? 'it' : 'them'}: ${drafted.join('; ')}. ` : '';
+        if (!(await gate(ctx, byId(el.id), 'click', label, `${commits.includes(commit) ? 'I already did this once in this task. ' : ''}${wrote}`))) return cancelled(ctx);
         await updateAgentHUD(wc, `Clicking "${label}"`, 'Click');
         if (!(await visualClickElement(wc, byId(el.id), label.slice(0, 24)))) {
           fail('could not click');

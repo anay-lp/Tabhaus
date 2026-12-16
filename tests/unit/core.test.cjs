@@ -804,3 +804,8 @@ test('research: a price-drop figure under a listing price is not a listing', () 
   const page = 'Lowest price\n$16,494\n$699\n141,626 mi.\nUsed 2021 Ford F-150 XL\nTallahassee Ford Lincoln\nTallahassee, FL\n$12,979\n69,723 mi.\nUsed 2021 Ford F-150 XLT\nAE of Miami\nMiami, FL';
   assert.deepEqual(research.listingBlocks(page), ['$16,494, 141,626 mi., Used 2021 Ford F-150 XL, Tallahassee Ford Lincoln, Tallahassee, FL', '$12,979, 69,723 mi., Used 2021 Ford F-150 XLT, AE of Miami, Miami, FL']);
 });
+
+test('research: posting links are kept by code, menus are not', () => {
+  const links = 'React Developer - Anagh Technology -> https://www.indeed.com/viewjob?jk=abc123\nSign in to see more jobs -> https://www.indeed.com/account/login\nJunior Frontend Engineer -> https://www.glassdoor.com/job-listing/junior-frontend-engineer-JV_IC1.htm?jl=1009\nSalaries for React developers -> https://www.glassdoor.com/Salaries/react.htm';
+  assert.deepEqual(research.postingLinks(links), ['React Developer - Anagh Technology -> https://www.indeed.com/viewjob?jk=abc123', 'Junior Frontend Engineer -> https://www.glassdoor.com/job-listing/junior-frontend-engineer-JV_IC1.htm?jl=1009']);
+});

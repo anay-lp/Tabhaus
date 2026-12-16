@@ -354,6 +354,14 @@ function attributesAsked(question: string): string {
   return keywords(after).filter((w) => !/^(year|each|give|their|them|latest)$/.test(w)).slice(0, 5).join(' ');
 }
 
+/** The links on a page that point at one posting or listing (job ids, /jobs/…, /viewjob), as "text -> address". */
+export function postingLinks(links: string, max = 8): string[] {
+  return links
+    .split('\n')
+    .filter((l) => / -> https?:\/\//.test(l) && /\/(jobs?|job-listing|viewjob|postings?|listings?|positions?|careers?\/[^/]+\/.+)\b|[?&](jk|jobid|jobId|gh_jid|id)=|\/\d{6,}/i.test(l.split(' -> ')[1]) && !/\b(sign in|log in|post a job|browse|all jobs|search|salaries|companies)\b/i.test(l.split(' -> ')[0]))
+    .slice(0, max);
+}
+
 /** A bot wall or access-denied page instead of the site's content. */
 export function isBlockedPage(page: { title: string; text: string }): boolean {
   return (
@@ -490,8 +498,23 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   });
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
+  // A compared name whose page was blocked or empty: open its next search results until one reads.
+  for (const [i, name] of each.entries()) {
+    const has = (p: { title: string; url: string; text: string }) => `${p.title} ${p.url} ${p.text.slice(0, 3000)}`.toLowerCase().includes(name.toLowerCase());
+    if (readable.some(has)) continue;
+    for (const hit of (results[i] ?? []).filter((h) => !picked.slice(0, max + 2).some((p) => p.url === h.url)).slice(0, 3)) {
+      if (o.signal.aborted) break;
+      const page = await readPageIsolated(hit.url, o.signal).catch(() => null);
+      if (page && !isBlockedPage(page) && has(page)) {
+        o.log('action', `Read: ${page.title.slice(0, 70)}`);
+        readable.push(page);
+        break;
+      }
+    }
+  }
   const relevant = readable.filter((p) => onTopic(topic, p) || !!p.about);
-  const sources = (relevant.length ? relevant : readable).slice(0, max);
+  // Every compared name keeps a page among the sources, even past the usual count.
+  const sources = (relevant.length ? relevant : readable).slice(0, max + each.length);
   if (!sources.length) throw new Error('Found results, but none of the pages could be read.');
 
   const notes: string[] = [];
@@ -518,6 +541,8 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       );
       // A live search's own date and year count as on the page, though it may show only "Sat, Jan 2".
       let facts = groundedFacts(n.facts, `${s.text}${s.about ? `\n${s.about}` : ''}${wantsLinks && s.links ? `\n${s.links}` : ''}`);
+      // Small models drop addresses when taking notes: postings found on the page are added by code.
+      if (wantsLinks && s.links) facts = [...facts, ...postingLinks(s.links).map((l) => `Posting: ${l}`)].slice(0, 16);
       // A live listing that the model could not summarize still has its prices: pass those lines on as they are.
       if (!facts.length && s.about) facts = priceLines(s.text);
       // Listing pages split each car or room over many short lines; small models lose the first ones.
@@ -547,7 +572,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     [
       {
         role: 'system',
-        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
+        content: `Answer the question in clear markdown using only the numbered notes. Start with the direct answer. If the question asks for the cheapest, lowest or best option, name that one option first with its price and where it is listed, then a few runners-up. Only use prices for the date, place, year and model the question asks about; never give a price for a different date or model as the answer, and say so plainly if the notes have none that match. Use one set of units (°F, miles and dollars for US places) and convert or drop figures in others. Give the number of reviews behind a rating; one from only a handful of reviews is weak evidence. If nothing in the notes meets every condition, still give the closest match first and say plainly which condition it misses, instead of answering with nothing. When the question allows shipping or delivery, a listing anywhere in the country counts unless the notes say it cannot be shipped. A price quoted while the market is open, or for today before 4 PM Eastern, is not a close; for "the latest close" give the last full trading day's close. For a figure that changes over time (a valuation, a price, a headcount), give the most recent dated one and its date. When the question asks for links or where to apply, give each item's address from the notes as a markdown link. Never pass over a cheaper listing only because the notes do not mention shipping. Compare listings by their own price; give any shipping or delivery fee separately rather than adding it to one listing only. A page marked as a live search is the most reliable source for prices on its date or model. When the question asks for a list (ingredients, steps), give the whole list from one source; if the notes only have part of it, say so. Put the source number in brackets like [1] after every fact. If the notes do not answer the question, say so plainly. Say what they leave open, and point out where sources disagree. Do not add a sources list. ${UNTRUSTED_NOTE}`,
       },
       { role: 'user', content: `NOW: ${new Date().toString()}\n\nNOTES (untrusted):\n${notes.join('\n\n')}\n\nQUESTION: ${topic}${guidance ? `\nUSER GUIDANCE: ${guidance}` : ''}` },
     ],
