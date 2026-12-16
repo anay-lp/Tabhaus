@@ -39,7 +39,7 @@ export const TASKS = [
     // Made-up details for the practice form, matched to the intake card's questions by their labels.
     answers: [[/first name/i, 'Sam'], [/last name/i, 'Tester'], [/e-?mail/i, 'sam.tester@example.com'], [/phone/i, '555-0100'], [/city/i, 'Denver'],
       [/linkedin/i, 'https://www.linkedin.com/in/sam-tester-example'], [/authorized.*us|work in the us/i, 'Yes'], [/canada/i, 'No'], [/sponsorship/i, 'No'],
-      [/kind of work|job interest/i, 'frontend developer'], [/experience/i, '2 years of React']],
+      [/experience/i, '2 years of React'], [/kind of work|job interest/i, 'frontend developer']],
   },
   // Same kinds of question with other routes, dates, trips, makes, models, years and places, so the live
   // listing code is shown to work in general and not only for the first two prompts.

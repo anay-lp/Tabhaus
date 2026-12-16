@@ -117,6 +117,9 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
       ...(us || !canada ? yesNo('authorizedInUS', 'Authorized to work in the US?') : []),
       ...(canada || !us ? yesNo('authorizedInCanada', 'Authorized to work in Canada?') : []),
       ...yesNo('requireSponsorship', 'Do you need visa sponsorship?'),
+      // Most applications ask these too; asked now (optional) so the form is never filled with a guess.
+      ...(profileManager.getProfile().linkedinUrl || profileManager.getProfile().skipped.includes('profile.linkedinUrl') ? [] : [{ ...text('profile.linkedinUrl', 'LinkedIn profile', 'linkedin.com/in/…', true), format: 'url' as const }]),
+      ...(knows('years of experience') ? [] : [text('memory.years of experience', 'Years of experience in this kind of work', 'e.g. 2 years of React', true)]),
     ];
   }
   if (agents.includes('email')) {

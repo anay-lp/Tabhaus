@@ -799,3 +799,8 @@ test('filling an open form from the web looks things up first and stays on the f
   assert.match(plan[1].input, /Stay on this form/);
   assert.equal(orch.heuristicPlan('fill in this form with my details', false)?.length ?? 1, 1);
 });
+
+test('research: a price-drop figure under a listing price is not a listing', () => {
+  const page = 'Lowest price\n$16,494\n$699\n141,626 mi.\nUsed 2021 Ford F-150 XL\nTallahassee Ford Lincoln\nTallahassee, FL\n$12,979\n69,723 mi.\nUsed 2021 Ford F-150 XLT\nAE of Miami\nMiami, FL';
+  assert.deepEqual(research.listingBlocks(page), ['$16,494, 141,626 mi., Used 2021 Ford F-150 XL, Tallahassee Ford Lincoln, Tallahassee, FL', '$12,979, 69,723 mi., Used 2021 Ford F-150 XLT, AE of Miami, Miami, FL']);
+});
