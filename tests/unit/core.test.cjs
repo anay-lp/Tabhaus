@@ -412,6 +412,53 @@ test('intents and helpers', () => {
   assert.deepEqual(hits, [{ title: 'A B', url: 'https://a.com/p' }]);
 });
 
+test('research: live listing pages for dated flights and cars for sale', () => {
+  const f = research.directSources('find the cheapest one-way flight from Los Angeles to New York City on January 2, 2027');
+  assert.equal(f.length, 1);
+  assert.match(f[0].url, /^https:\/\/www\.google\.com\/travel\/flights\?q=find%20the%20cheapest/);
+  const c = research.directSources('find me the cheapest 2024 Cadillac Escalade for sale in the US that is in Montana or can be shipped there');
+  const u = new URL(c[0].url);
+  assert.equal(u.hostname, 'www.cars.com');
+  assert.deepEqual([u.searchParams.get('makes[]'), u.searchParams.get('models[]'), u.searchParams.get('year_min'), u.searchParams.get('sort')], ['cadillac', 'cadillac-escalade', '2024', 'list_price']);
+  assert.equal(new URL(research.directSources('cheapest 2023 Chevy Tahoe')[0].url).searchParams.get('models[]'), 'chevrolet-tahoe');
+  const h = research.directSources('find the cheapest hotel in downtown Chicago for the night of January 15, 2027 with at least a 4 star rating');
+  assert.equal(h.length, 1);
+  assert.equal(new URL(h[0].url).searchParams.get('q'), 'downtown Chicago hotels 2027-01-15 to 2027-01-16');
+  assert.match(new URL(research.directSources('hotels in Austin from March 3 to March 6')[0].url).searchParams.get('q'), /^Austin hotels \d{4}-03-03 to \d{4}-03-06$/);
+  assert.deepEqual(research.datesIn('fly Jan 2 2027 back 1/9/2027', new Date(2026, 11, 16)), ['2027-01-02', '2027-01-09']);
+  assert.deepEqual(research.datesIn('on March 3', new Date(2026, 11, 16)), ['2027-03-03']);
+  assert.deepEqual(research.datesIn('on Dec 20', new Date(2026, 11, 16)), ['2026-12-20']);
+  assert.deepEqual(research.directSources('who won the 2024 Ford Championship'), []);
+  assert.deepEqual(research.directSources('what is the history of flight'), []);
+  // The live page shows "Sat, Jan 2" without the year: what it searched for travels with it, so a fare dated 2027 is kept.
+  assert.match(f[0].about, /2027-01-02/);
+  assert.deepEqual(research.groundedFacts(['Frontier, $395 on January 2, 2027'], `Sat, Jan 2\nFrontier $395\n${f[0].about}`), ['Frontier, $395 on January 2, 2027']);
+  assert.deepEqual(research.groundedFacts(['Frontier, $395 on January 2, 2027'], 'Sat, Jan 2\nFrontier $395'), []);
+  assert.ok(research.isBlockedPage({ title: 'Just a moment...', text: 'Checking your browser' }));
+  assert.ok(research.isBlockedPage({ title: 'Cars.com', text: 'Verify you are human by completing the action below.' }));
+  assert.ok(!research.isBlockedPage({ title: 'New and used 2024 Cadillac Escalade for sale', text: '$55,430\nUsed 2024 Cadillac Escalade Luxury' }));
+  // Not tuned to one car: two-word models, Cars.com's "_" slugs, and listings near a named state.
+  const model = (q) => research.directSources(q).map((h) => new URL(h.url).searchParams.get('models[]'));
+  assert.deepEqual(model('cheapest 2023 Tesla Model 3 for sale'), ['tesla-model_3']);
+  assert.deepEqual(model('cheapest 2021 Ford F-150 for sale in Florida'), ['ford-f_150', 'ford-f_150']);
+  assert.deepEqual(model('cheapest 2019 Jeep Grand Cherokee for sale'), ['jeep-grand_cherokee']);
+  assert.deepEqual(model('cheapest 2022 Toyota Tacoma for sale that can be shipped to Texas'), ['toyota-tacoma']);
+  assert.equal(new URL(research.directSources('cheapest 2021 Ford F-150 for sale in Florida')[1].url).searchParams.get('zip'), '34785');
+  assert.equal(c.length, 2);
+  assert.equal(c[0].priceFirst, true);
+  assert.equal(f[0].priceFirst, undefined);
+  assert.deepEqual(research.listingBlocks('Lowest price\n$55,430\n$5.1K\n50,937 mi.\nEst. $1,014/mo\nUsed 2024 Cadillac Escalade Luxury\nGreat Deal\nBMW of Little Rock\nLittle Rock, AR\nCheck Availability\n$55,883\n60,661 mi.\nHuston GMC'), ['$55,430, 50,937 mi., Used 2024 Cadillac Escalade Luxury, BMW of Little Rock, Little Rock, AR', '$55,883, 60,661 mi., Huston GMC']);
+  assert.deepEqual(research.priceLines('2024 Cadillac Escalade Luxury\n$55,430\n50,937 mi.\nBMW of Little Rock\nfoo $1\n'), ['2024 Cadillac Escalade Luxury $55,430', 'BMW of Little Rock foo $1']);
+});
+
+test('human checks are spotted on the page and on the button the agent would press', () => {
+  const ctxMod = load('agentContext.js');
+  for (const t of ['I am human', "Sorry, we just need to make sure you're not a robot", 'Verify you are human', 'Click the button below to continue shopping', 'Press & Hold', "I'm not a robot", 'Enter the characters you see below'])
+    assert.ok(ctxMod.HUMAN_CHECK.test(t), t);
+  for (const t of ['Continue shopping', 'This site is protected by reCAPTCHA', 'Add to cart', 'Human resources', 'Proceed to checkout'])
+    assert.ok(!ctxMod.HUMAN_CHECK.test(t), t);
+});
+
 test('autofill: credentials stay on their own site', () => {
   const { credentialsFor } = load('logins.js');
   const c = (url, username = 'u') => ({ id: url, name: '', url, username, password: 'p', createdAt: '' });
@@ -706,4 +753,107 @@ test('passwords: an old file is migrated once, a locked one is never overwritten
   fs.writeFileSync(path.join(dir2, 'agent-passwords.json'), JSON.stringify([{ id: '1', name: 'a', url: 'https://a.example', username: 'u', password: 'plainpw', createdAt: '' }]));
   execFileSync(process.execPath, ['-e', `const { PasswordManager } = require(${JSON.stringify(path.join(D, 'passwordManager.js'))}); new PasswordManager().getCredentials();`], { env: { ...process.env, AGENT_BROWSER_USER_DATA: dir2, TABHAUS_KEYSTORE: 'file' } });
   assert.ok(!fs.readdirSync(dir2).some((f) => fs.readFileSync(path.join(dir2, f), 'utf8').includes('plainpw')));
+});
+
+test('"my opened form" means the tab the user has open', () => {
+  const { usesCurrentPage } = load('chromeAgent.js');
+  for (const p of ['fill out my opened accounting form for Apple Inc. using details from the internet', 'fill in the form I have open', 'finish the open tab', 'apply to the junior frontend developer job on this page'])
+    assert.ok(usesCurrentPage(p), p);
+  for (const p of ['find an open source accounting app', 'what forms are open to the public'])
+    assert.ok(!usesCurrentPage(p), p);
+});
+
+test('jobs: only a search-and-apply goes to LinkedIn; a job on the page or a list of links does not', () => {
+  const e = load('agentEngine.js');
+  assert.equal(e.isLinkedInApplyIntent('apply to 5 finance internships in canada'), true);
+  assert.equal(e.isLinkedInApplyIntent('find remote react jobs and apply to them'), true);
+  for (const p of ['apply to the junior frontend developer job on this page', 'apply to the 3 newest remote junior designer jobs on this board', 'apply to jobs on indeed', 'apply to https://boards.greenhouse.io/acme/jobs/1'])
+    assert.equal(e.isLinkedInApplyIntent(p), false, p);
+  assert.equal(e.isJobWorkflowIntent('find 3 remote junior React developer jobs posted in the last week and give me the links to apply'), false);
+});
+
+test('research: every company in a comparison gets its own search', () => {
+  assert.deepEqual(research.namedItems('research these 4 companies and compare them: Stripe, Figma, Canva and Notion. For each give the year founded, headquarters, CEO and latest valuation'), ['Stripe', 'Figma', 'Canva', 'Notion']);
+  assert.deepEqual(research.namedItems('compare Toyota and Honda'), ['Toyota', 'Honda']);
+  assert.deepEqual(research.namedItems('find the cheapest one-way flight from Boston to Orlando on January 23, 2027'), []);
+});
+
+test('forms: personal details are the user\'s own, never invented', () => {
+  const b = load('browserLoop.js');
+  const known = 'Saved details:\nFirst name: Sam\nLast name: Tester\nEmail: sam.tester@example.com\nPhone: 555-0100';
+  assert.equal(b.inventedPersonal('Full name', 'John Doe', known), true);
+  assert.equal(b.inventedPersonal('Email', 'john.doe@example.com', known), true);
+  assert.equal(b.inventedPersonal('Full name', 'Sam Tester', known), false);
+  assert.equal(b.inventedPersonal('Phone', '(555) 0100', known), false);
+  assert.equal(b.inventedPersonal('Legal business name', 'Apple Inc.', known), false);
+  assert.equal(b.inventedPersonal('Main phone', '(408) 996-1010', known), false);
+  assert.equal(b.inventedPersonal('Years of React experience', '2', known), true);
+  assert.equal(b.inventedPersonal('Years of React experience', '2', `${known}\nI have 2 years of React`), false);
+  const { profileText } = load('profileManager.js');
+  assert.match(profileText({ firstName: 'Sam', lastName: '', fullName: 'Sam', email: '', phone: '', phoneCountryCode: '', city: '', country: '', address: '', postalCode: '', linkedinUrl: '', githubUrl: '', portfolioUrl: '', school: '', degree: '', major: '', graduationYear: '', gpa: '', authorizedInUS: true, authorizedInCanada: null, requireSponsorship: false, skills: [], resumePath: '', skipped: [] }), /^First name: Sam\nFull name: Sam\nAuthorized to work in the US: Yes\nNeeds visa sponsorship: No$/);
+});
+
+test('filling an open form from the web looks things up first and stays on the form', () => {
+  const plan = orch.heuristicPlan('fill out my opened accounting form for Apple Inc. using details from the internet. Do not submit it', false);
+  assert.deepEqual(plan.map((d) => d.agentType), ['research', 'browser']);
+  assert.match(plan[1].input, /Stay on this form/);
+  assert.equal(orch.heuristicPlan('fill in this form with my details', false)?.length ?? 1, 1);
+});
+
+test('research: a price-drop figure under a listing price is not a listing', () => {
+  const page = 'Lowest price\n$16,494\n$699\n141,626 mi.\nUsed 2021 Ford F-150 XL\nTallahassee Ford Lincoln\nTallahassee, FL\n$12,979\n69,723 mi.\nUsed 2021 Ford F-150 XLT\nAE of Miami\nMiami, FL';
+  assert.deepEqual(research.listingBlocks(page), ['$16,494, 141,626 mi., Used 2021 Ford F-150 XL, Tallahassee Ford Lincoln, Tallahassee, FL', '$12,979, 69,723 mi., Used 2021 Ford F-150 XLT, AE of Miami, Miami, FL']);
+});
+
+test('research: posting links are kept by code, menus are not', () => {
+  const links = 'React Developer - Anagh Technology -> https://www.indeed.com/viewjob?jk=abc123\nSign in to see more jobs -> https://www.indeed.com/account/login\nJunior Frontend Engineer -> https://www.glassdoor.com/job-listing/junior-frontend-engineer-JV_IC1.htm?jl=1009\nSalaries for React developers -> https://www.glassdoor.com/Salaries/react.htm';
+  assert.deepEqual(research.postingLinks(links), ['React Developer - Anagh Technology -> https://www.indeed.com/viewjob?jk=abc123', 'Junior Frontend Engineer -> https://www.glassdoor.com/job-listing/junior-frontend-engineer-JV_IC1.htm?jl=1009']);
+});
+
+test('applications: work authorization and sponsorship are never guessed', () => {
+  const b = load('browserLoop.js');
+  const none = 'Saved details:\nFirst name: Sam';
+  assert.equal(b.guessedLegal('Are you authorized to work in the US?', 'Yes', none), true);
+  assert.equal(b.guessedLegal('Will you need visa sponsorship?', 'No', none), true);
+  assert.equal(b.guessedLegal('Will you need visa sponsorship?', 'Yes', `${none}\nNeeds visa sponsorship: Yes`), false);
+  assert.equal(b.guessedLegal('Are you authorized to work in the US?', 'Yes', 'apply to this job, I am a US citizen'), false);
+  assert.equal(b.guessedLegal('Gender', 'Decline to answer', none), false);
+  assert.equal(b.guessedLegal('Have you been convicted of a felony?', 'No', none), true);
+  assert.equal(b.guessedLegal('Years of experience', '2', none), false);
+  assert.equal(b.guessedLegal('Will you need visa sponsorship?', 'No', `${none}\nNeeds visa sponsorship: Yes`), true);
+  assert.equal(b.guessedLegal('Are you authorized to work in the US?', 'No', `${none}\nAuthorized to work in the US: Yes`), true);
+});
+
+test('research: postings ranked by skill and level; "ago" gets a date', () => {
+  const q = 'find 3 remote junior React developer jobs posted in the last week and give me the links to apply';
+  assert.ok(research.postingScore(q, 'Software Engineer I - React') > research.postingScore(q, 'Junior Salesforce Developer'));
+  assert.equal(research.postingScore(q, 'Junior Python Developer'), 0);
+  assert.ok(research.postingScore(q, 'Junior React Developer') > research.postingScore(q, 'Senior React Developer'));
+  assert.equal(research.datedAgo('posted 15 hours ago', new Date('2026-12-16T18:00:00Z')), 'posted 15 hours ago (2026-12-16)');
+  assert.equal(research.datedAgo('4 days ago', new Date('2026-12-16T18:00:00Z')), '4 days ago (2026-12-12)');
+});
+
+test('research: postings are checked for date, level and place in code', () => {
+  const now = new Date('2026-12-16T18:00:00Z');
+  const q = 'find 3 remote junior React developer jobs posted in the last week and give me the links to apply';
+  const page = (title, text, job) => ({ title: `${title} (posting)`, url: `https://x.example/${title.length}`, text, job });
+  const [a, b, c] = research.checkPostings(q, [
+    page('Software Engineer I - React', 'Remote. 1-3 years of experience with React.', { title: 'Software Engineer I - React', company: 'Lean TECHniques', datePosted: '2026-12-16', remote: true, place: '', experience: '' }),
+    page('Frontend Developer - React', 'Remote. Posted 2 days ago. 5+ years of experience required.'),
+    page('Junior React Developer', 'Remote role, posted 3 weeks ago'),
+  ], now);
+  assert.equal(a.fits, true);
+  assert.deepEqual([b.fresh, b.level, b.fits], ['yes', 'no', false]);
+  assert.deepEqual([c.fresh, c.fits], ['no', false]);
+});
+
+test('research: level patterns for recent graduates, ranges with dashes and "Experience: 5+"', () => {
+  const now = new Date('2026-12-16T18:00:00Z');
+  const q = 'find 3 entry level data analyst jobs in Chicago posted this week and give me links to the postings';
+  const page = (title, text) => ({ title: `${title} (posting)`, url: `https://x.example/${title.length}`, text: `Chicago, IL. Posted 1 day ago. ${text}` });
+  const [a, b, c, d] = research.checkPostings(q, [page('Data Analyst', 'Recent graduates encouraged to apply.'), page('Business Analyst', '0–3 years of experience.'), page('Data Analyst II', 'Experience: 5+'), page('Data Analyst 26-51', 'Bachelor degree required.')], now);
+  assert.equal(a.level, 'yes');
+  assert.equal(b.level, 'yes');
+  assert.equal(c.level, 'no');
+  assert.deepEqual([d.level, d.maybe], ['unknown', true]);
 });

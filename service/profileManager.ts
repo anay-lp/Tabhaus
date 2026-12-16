@@ -113,6 +113,19 @@ export class ProfileManager {
   }
 }
 
+/** The saved details as lines the agent can copy into a form. Empty fields are left out, never guessed. */
+export function profileText(p: UserProfile): string {
+  const yn = (v: boolean | null) => (v === null ? '' : v ? 'Yes' : 'No');
+  const rows: Array<[string, string]> = [
+    ['First name', p.firstName], ['Last name', p.lastName], ['Full name', p.fullName], ['Email', p.email], ['Phone', p.phone],
+    ['City', p.city], ['Country', p.country], ['Address', p.address], ['Postal code', p.postalCode], ['LinkedIn', p.linkedinUrl],
+    ['GitHub', p.githubUrl], ['Portfolio', p.portfolioUrl], ['School', p.school], ['Degree', p.degree], ['Major', p.major],
+    ['Graduation year', p.graduationYear], ['Authorized to work in the US', yn(p.authorizedInUS)], ['Authorized to work in Canada', yn(p.authorizedInCanada)],
+    ['Needs visa sponsorship', yn(p.requireSponsorship)], ['Skills', p.skills.join(', ')],
+  ];
+  return rows.filter(([, v]) => v && v.trim()).map(([k, v]) => `${k}: ${v}`).join('\n');
+}
+
 let instance: ProfileManager | null = null;
 const get = () => (instance ??= new ProfileManager());
 

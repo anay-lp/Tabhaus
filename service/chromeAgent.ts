@@ -15,7 +15,7 @@ import { serviceCommand } from './autostart';
 import { bridgeAddress, browserDataDir, isWindows, readRegistryDefault, registryKey, writeRegistryDefault, type HostBrowser } from './platform';
 
 /** Games need a visible tab; "this page" means the one the user is looking at. */
-export const usesCurrentPage = (prompt: string): boolean => /\b(this|current|the open) (page|tab|site|form|article|video|email|thread|post|product|document|quiz|assignment|application|job)\b|\b(on|from|in) here\b|\b(on|from|in) (the|my) (page|tab|screen)\b|\b(go|move|skip|jump|take me) (on |back )?to (the|my) (next|previous|following|prior) \w+|\bthis\s*[.!?]?$|\bplay\b/i.test(prompt);
+export const usesCurrentPage = (prompt: string): boolean => /\b(this|current|the open) (page|tab|site|form|article|video|email|thread|post|product|document|quiz|assignment|application|job)\b|\b(on|from|in) here\b|\b(on|from|in) (the|my) (page|tab|screen)\b|\b(go|move|skip|jump|take me) (on |back )?to (the|my) (next|previous|following|prior) \w+|\b(my|the) open(ed)? (\w+ ){0,3}(page|tab|form)\b|\b(page|tab|form) (that )?I have open\b|\bthis\s*[.!?]?$|\bplay\b/i.test(prompt);
 
 /** Runs the same agent on tabs of the user's own Edge or Chrome, controlled from the extension's side panel. */
 export class ChromeAgent {

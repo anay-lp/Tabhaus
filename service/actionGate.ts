@@ -62,6 +62,9 @@ export async function classifyTarget(
       }
       if (el.matches('input:not([type=submit]):not([type=button]):not([type=image]):not([type=reset]), textarea, select, [contenteditable="true"]')) return out(false, 'field');
       const longLink = el.tagName === 'A' && text.length > 40;
+      // A plain "Apply now" link only opens the application form; sending it is what waits for the user.
+      const href = el.tagName === 'A' ? (el.getAttribute('href') || '') : '';
+      if (href && !/^(#|javascript:)/i.test(href) && /^apply( now| here| online| for this (job|role|position))?$/i.test(text) && !form) return out(false, 'opens the application');
       if (COMMIT.test(text) && !longLink && !/^(search|send feedback)$/i.test(text)) return out(true, 'button text');
       const type = (el.getAttribute('type') || '').toLowerCase();
       const submits = type === 'submit' || type === 'image' || (el.tagName === 'BUTTON' && form && type !== 'button' && type !== 'reset');

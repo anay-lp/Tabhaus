@@ -110,13 +110,21 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
     const p = parseJobWorkflowPrompt(goal);
     const us = /united states|usa|\bus\b|new york|san francisco/i.test(p.location);
     const canada = /canada|toronto|vancouver|montreal/i.test(p.location);
-    return [
+    const fields: IntakeField[] = [
       ...(profileManager.getProfile().resumePath || opts.hasAttachment ? [] : [{ key: 'profile.resumePath', label: 'Your resume', hint: 'PDF, Word or text. Blank details below are filled in from it.', type: 'file', optional: true } as IntakeField]),
       ...(/^(jobs?|internship)$/i.test(p.keywords) && !knows('job interest') ? [text('memory.job interest', 'What kind of work?', 'e.g. data analyst')] : []),
       ...missingProfile('firstName', 'lastName', 'email', 'phone', 'city'),
       ...(us || !canada ? yesNo('authorizedInUS', 'Authorized to work in the US?') : []),
       ...(canada || !us ? yesNo('authorizedInCanada', 'Authorized to work in Canada?') : []),
       ...yesNo('requireSponsorship', 'Do you need visa sponsorship?'),
+    ];
+    // Most applications ask these too: asked (optional) alongside questions that must be asked anyway,
+    // never as a card of their own, so the form is never filled with a guess.
+    if (!fields.some((f) => !f.optional)) return fields;
+    return [
+      ...fields,
+      ...(profileManager.getProfile().linkedinUrl || profileManager.getProfile().skipped.includes('profile.linkedinUrl') ? [] : [{ ...text('profile.linkedinUrl', 'LinkedIn profile', 'linkedin.com/in/…', true), format: 'url' as const }]),
+      ...(knows('years of experience') ? [] : [text('memory.years of experience', 'Years of experience in this kind of work', 'e.g. 2 years of React', true)]),
     ];
   }
   if (agents.includes('email')) {
@@ -125,6 +133,8 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
     return [...fields, ...missingProfile('firstName')];
   }
 
+  // The facts come from the web and the form is already open: nothing to ask up front.
+  if (fillsOpenFormFromWeb(goal)) return [];
   // Open-ended site work: ask the model, but only where acting (not reading) is the point.
   const acting = /\b(fill|book|reserve|order|buy|register|sign up|enrol|apply|create an? account|set up|schedule an? appointment|rsvp|post|publish|submit|renew|request)\b/i.test(goal);
   if (!agents.includes('browser') || !acting || goal.length < 12) return [];
@@ -135,8 +145,8 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
       'planner',
       opts.settings,
       [
-        { role: 'system', content: 'An assistant is about to do a task on a website. List only facts that just the user can know and without which the task cannot be done correctly (for example dates, choices, amounts, names of people). Never ask for passwords, card numbers or codes. Never ask what is already in the request or known. Write each as a short question to the user. If nothing is missing, the only question must be "none".' },
-        { role: 'user', content: `REQUEST: ${goal}\nALREADY KNOWN: ${have.join(', ') || 'nothing'}\n${opts.memory}` },
+        { role: 'system', content: 'An assistant is about to do a task on a website. List only facts that just the user can know and without which the task cannot be done correctly (for example dates, choices, amounts, names of people). Never ask for passwords, card numbers or codes. Never ask what is already in the request or known. Write each as a short question to the user. Facts that can be looked up online are not questions for the user. The page the request is about is already open; never ask for its address or name. If nothing is missing, the only question must be "none".' },
+        { role: 'user', content: `REQUEST: ${goal}\nOPEN PAGE: ${opts.currentUrl || 'none'}\nALREADY KNOWN: ${have.join(', ') || 'nothing'}\n${opts.memory}` },
       ],
       QUESTIONS_SCHEMA,
       { signal: opts.signal, maxTokens: 260, timeoutMs: 30_000 }
@@ -150,6 +160,15 @@ async function findMissing(goal: string, agents: string[], opts: { knownUrls?: (
   } catch {
     return [];
   }
+}
+
+/** Filling in the form already open in the user's tab, with facts that must be looked up online. */
+export function fillsOpenFormFromWeb(goal: string): boolean {
+  return (
+    /\b(fill|complete|populate)\b/i.test(goal) &&
+    /\b(this|current|the open(ed)?|my open(ed)?) (\w+ ){0,2}(page|tab|form)\b|\b(page|tab|form) (that )?I have open\b|\bon here\b/i.test(goal) &&
+    /\b(internet|online|web|google|look (it|them)? ?up|research|public (info|information|records?))\b/i.test(goal)
+  );
 }
 
 /** Saves answers where they belong. Returns the one-off answers to add to this task. */

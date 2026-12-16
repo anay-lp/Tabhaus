@@ -1,3 +1,5 @@
+import { STAY_ON_FORM } from './browserLoop';
+import { fillsOpenFormFromWeb } from './preflight';
 import type { WebContents } from './webContents';
 import {
   AgentEngine,
@@ -24,7 +26,7 @@ import { isHomeworkIntent } from './homework';
 import { isDueWorkIntent, isWordPressIntent, missingInfo, saveAnswers } from './preflight';
 import { skillCommand } from './skills';
 import { saveTask, unfinishedTask } from './taskStore';
-import { profileManager } from './profileManager';
+import { profileManager, profileText } from './profileManager';
 import { runResearch, stripQuestion } from './researchAgent';
 import { parseScheduleRequest, taskScheduler } from './scheduler';
 import type { DeliverableItem } from './toolSandbox';
@@ -245,6 +247,14 @@ export function heuristicPlan(goal: string, hasAttachment: boolean): Draft[] | n
     return [{ title: isJobWorkflowIntent(goal) ? 'Apply to jobs' : isAssignmentWorkflowIntent(goal) ? 'Complete assignment' : 'Sign in to accounts', agentType: 'browser', input: goal }];
   }
   if (pureOpen(goal)) return [{ title: 'Open the site', agentType: 'browser', input: goal }];
+  // "Fill out my open form for Apple using details from the internet": look the details up in a hidden browser
+  // first, then fill the form without ever leaving it (a search in that tab would lose what was typed).
+  if (fillsOpenFormFromWeb(goal)) {
+    return [
+      { title: 'Look up the details', agentType: 'research', input: `Find the facts needed to fill in a form for this request, each with its exact value: ${goal}` },
+      { title: 'Fill in the form', agentType: 'browser', input: `${goal}\n\nThe facts were looked up already and are in your notes. ${STAY_ON_FORM} Leave a field empty if the notes do not have it.`, after: [0] },
+    ];
+  }
   // "Go to X and do Y" is one piece of work in one place, unless it also involves mail or files.
   if (/^(?:please\s+|can you\s+|could you\s+)*(?:go to|open|visit|navigate to|log ?in to|sign ?in to)\b/i.test(goal) && !isEmailWorkflowIntent(goal) && !isGameWorkflowIntent(goal) && !pickKind(goal)) {
     return [{ title: 'Work in the browser', agentType: 'browser', input: goal }];
@@ -640,7 +650,7 @@ export class ComputerOrchestrator {
       }
 
       await memoryManager.learnFrom(goal).catch(() => []);
-      const memory = await memoryManager.getRelevantContext(goal, 6).catch(() => '');
+      let memory = await memoryManager.getRelevantContext(goal, 6).catch(() => '');
       if (memory) this.log('info', `Using saved memory:\n${memory}`);
 
       // A direct reminder needs no agent at all.
@@ -668,6 +678,8 @@ export class ComputerOrchestrator {
         if (signal.aborted) return finish('stopped', 'Stopped.');
         if (!isApproved(res)) return finish('failed', this.background ? `Needs details first: ${fields.map((f) => f.label).join(', ')}` : 'Cancelled before starting. Nothing was done.');
         const extra = await saveAnswers(fields, (res as { values?: Record<string, unknown> }).values ?? {});
+        // Answers saved to memory ("2 years of React") must reach this task, not only the next one.
+        memory = await memoryManager.getRelevantContext(goal, 8).catch(() => memory);
         if (extra) {
           for (const t of plan.tasks) t.input += `\n\nDetails from the user:\n${extra}`;
         }
@@ -790,7 +802,9 @@ export class ComputerOrchestrator {
         settings: env.settings,
         signal,
         turbo: env.turbo,
-        memory: env.memory,
+        // Forms are filled from the user's own saved details (what the intake card just asked for). Only the
+        // browser agent gets them, so a name or email never ends up in a web search.
+        memory: [profileText(profileManager.getProfile()) && `Saved details (use these exactly; never invent personal details):\n${profileText(profileManager.getProfile())}`, env.memory].filter(Boolean).join('\n'),
         notes,
         attachments: env.attachments,
         takeGuidance: () => this.takeGuidance(task.id),

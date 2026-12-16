@@ -9,19 +9,22 @@ import { launch, startModel, startSite, until, sleep, ROOT, EXTENSION_ID as ID, 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 let site, model, a, ctx, panel, page, dir;
+const openBrowser = () => {
+  const ext = path.join(ROOT, 'chrome/extension');
+  return chromium.launchPersistentContext(dir, {
+    headless: false,
+    executablePath: BROWSER,
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--window-size=1100,800'],
+  });
+};
 before(async () => {
   site = await startSite();
   model = await startModel();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-ext-'));
   // Only the background service: the extension must work with no Tabhaus window at all.
   a = await launch({ site, model, env: { AGENT_BROWSER_BRIDGE: dir }, browser: false });
-  const ext = path.join(ROOT, 'chrome/extension');
-  ctx = await chromium.launchPersistentContext(dir, {
-    headless: false,
-    executablePath: BROWSER,
-    ignoreDefaultArgs: ['--disable-extensions'],
-    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--window-size=1100,800'],
-  });
+  ctx = await openBrowser();
   panel = await ctx.newPage();
   await panel.goto(`chrome-extension://${ID}/panel/panel.html`);
   page = await ctx.newPage();
@@ -264,6 +267,22 @@ test('the agent runs as a plain background service, with no window of its own', 
   assert.equal(a.proc.exitCode, null);
   assert.deepEqual(a.proc.spawnargs.slice(1).map((x) => path.basename(x)), ['main.js', '--background']);
   assert.equal(a.output.join('').match(/electron/i), null);
+});
+
+test('a call sent the moment the browser starts is answered, never lost', async () => {
+  // The worker connects on load and again when a panel opens; a call made in between used to vanish.
+  for (let i = 0; i < 6; i++) {
+    await ctx.close();
+    ctx = await openBrowser();
+    panel = await ctx.newPage();
+    await panel.goto(`chrome-extension://${ID}/panel/panel.html`);
+    await panel.waitForFunction(() => Boolean(window.agentBrowser));
+    const r = await Promise.race([
+      panel.evaluate(() => window.agentBrowser.getAgentState().then(() => 'answered', (e) => e.message)),
+      sleep(20000).then(() => 'no answer'),
+    ]);
+    assert.equal(r, 'answered', `start ${i + 1}`);
+  }
 });
 
 test('says so when the app is closed', async () => {

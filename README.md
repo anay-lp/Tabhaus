@@ -179,11 +179,15 @@ You can ask in one go for work with several parts, limits and loose wording. Wha
 - **Your limits are kept.** Budgets, dates, counts, "skip X", "only Y", "ask me first" and "don't book" are written down before it starts, shown in the log as *Keeping to: …*, followed on every step, and checked before it says it is done. "Find" or "tell me" means it reports back; it does not buy or book.
 - **It asks before it starts, not halfway.** Tasks that act for you (book, register, apply, fill in a form) ask up front for details only you know, such as a date or a delivery address. It never asks for passwords or card numbers, and it does not ask for what you already said or what it already knows.
 - **"It" and "that" are read from the chat.** "Buy the cheapest one" or "make it shorter" right after a list or a draft means that list or draft. When nothing earlier explains it, the agent asks what you mean instead of guessing.
+- **Prices for a date go to the live search.** "Cheapest flight from LA to New York on January 2", "cheapest hotel in downtown Chicago on January 15" and "cheapest 2024 Cadillac Escalade for sale" read Google Flights, Google Hotels and Cars.com results for exactly that date or year (in a private, windowless browser, sorted by price where the site allows; for "for sale in Florida" also the listings near that state) before any articles. Answers are never cached: asking again searches again, so the answer is a real fare or listing rather than a "flights from $49" headline. It never gives a price for a different date as the answer. If the live page could not be read (for example, the site showed a "Just a moment..." check), the answer ends with a note saying so, since the price shown may not be the cheapest. When nothing matches every condition (say, a recipe that is both quick and well reviewed), it gives the closest match and says which condition it misses.
+- **Jobs.** "Apply to 5 finance internships in Canada" searches LinkedIn and uses Easy Apply. "Apply to the job on this page", a job link or another job site is filled in where it is, after asking up front for the details it needs. "Find jobs and give me the links" only reports back. Names, emails and phone numbers typed into a form always come from what you gave it; it never makes one up, and leaves a field empty instead. Work authorization, visa sponsorship and other legal questions (background checks, demographic questions) are answered only from what you said; otherwise they are left for you. Any free-text answer it writes for you ("Why do you want to work here?") is quoted on the card that asks before sending.
+- **Forms from facts online.** "Fill out my open accounting form for Apple Inc. using details from the internet" looks the facts up in a hidden browser first, then fills the form in your tab without leaving it, so nothing typed is lost. Comparisons ("Stripe, Figma, Canva and Notion") search each name separately. Questions that want links ("find 3 remote React jobs and give me the links") get each item's address from the page it was found on, listed by code under *Postings found*; an address the model mistyped is removed rather than shown. For job searches it opens the best-matching postings and checks each one's date (including the posting's hidden "date posted"), level and place in code, then lists the ones that fit first under *Postings that fit*, and ones with the right date and place but no stated level under *Might fit*. It opens up to ten postings until three fit.
 - **School work and client sites.** "What's due before Friday?", "anything overdue on Moodle?" and "what's due this weekend?" list the right window. For WordPress, sites can be named without `https://`, "except acme.com" leaves that site alone, and conditions it cannot check itself ("skip any that run WooCommerce") are quoted back on the approval card so you can untick those sites.
 
 ## Safety model
 
 - **Approvals.** Sending, submitting, buying, deleting, and calls to MCP tools pause for your OK. "Turbo" skips approvals for ordinary steps, but graded coursework and some site updates still ask. Scheduled runs never use Turbo.
+- **Human checks.** "I am human" buttons, CAPTCHAs and "press and hold" checks are never answered by the agent. It pauses and hands the tab to you, even in Turbo.
 - **Homework.** On graded sites (WebAssign, Gradescope, quiz attempts) the agent explains and checks; it never types into answer boxes or submits.
 - **Untrusted pages.** Page text is treated as data. Instructions aimed at the agent inside a page are blanked before the model sees them.
 - **Script sandbox.** Code the agent writes runs in its own workspace, with no network and no access to your files unless you approve a folder. macOS uses its built-in sandbox and Linux uses bubblewrap. **On Windows, scripts are turned off** until there is a sandbox there, and on Linux without bubblewrap they are off too: the agent says so instead of running code unprotected.
@@ -210,6 +214,13 @@ AB_MODEL=gemma4:26b-a4b-it-qat npm run test:eval   # hard, multi-step and vague 
 The eval checks what the model understands before it touches a page: the plan for each request, the questions it asks first, the limits it writes down, and how it reads "it" or "the cheapest one". Add `EVAL_OUT=results.md` for a table of every answer, and `AB_BASE_URL=http://host:port/v1` for a server other than Ollama on this computer. Run `npm run build` first. The same requests are checked without a model in `tests/unit/hardTasks.test.cjs`, which `npm test` runs.
 
 ```bash
+AB_MODEL=gemma4:26b-a4b-it-qat node tests/eval/realWorld.mjs            # everyday requests on live websites
+AB_MODEL=gemma4:26b-a4b-it-qat node tests/eval/realWorld.mjs flight hotel   # only these tasks
+```
+
+The real-world run asks for things like the cheapest flight on a date, a car for sale, a hotel, a GPU price, a weather forecast, rentals, a recipe, a stock close, an Amazon checkout, flights and cars with other routes, dates, trips, models and states, the same question asked twice to one service (the second answer must come from a fresh search), researching four companies, a job search, applying to a job and filling in an accounting form, one fresh service and browser per task. The job application and the accounting form are local practice pages served by the runner, never a real employer or account; what the agent typed is read back from the page and any submit is recorded. Everything runs headless, so nothing opens on screen or takes focus. Every approval card is cancelled, so nothing is bought or sent. Answers, plans and logs go to `tests/eval/results/<time>.json` for a person to check against the sites; a task that never starts is recorded with the service's log and tried once more. Run `npm run build` first.
+
+```bash
 npm run test:extension   # the side-panel suite alone
 ```
 
@@ -232,6 +243,7 @@ Code identifiers still use the project's old name (`agent-browser`, `window.agen
 | `service/modelDiscovery.ts`, `modelAdvisor.ts` | Finds models already on the computer; detects the hardware and suggests models that fit |
 | `service/actionGate.ts`, `preflight.ts` | Approvals and up-front questions |
 | `service/chromeAgent.ts`, `chromeTab.ts` | Service side of the extension bridge |
+| `service/researchAgent.ts` | Web research: search, read pages privately, take notes, write a cited answer; live listings for dated price questions |
 | `service/headlessBrowser.ts` | Windowless browser for scheduled runs and private research reads |
 | `service/secretStore.ts` | Password encryption with the OS credential store, and reading 0.1.x passwords |
 | `service/setupServer.ts` | The setup page, served on 127.0.0.1 with a one-time token |
@@ -239,7 +251,7 @@ Code identifiers still use the project's old name (`agent-browser`, `window.agen
 | `chrome/extension/` | The MV3 extension; `chrome/host/host.cjs` is the native messaging host |
 | `src/` | React UI for the side panel (`src/panel.tsx`) |
 | `scripts/package.mjs` | Builds the installers |
-| `tests/eval/` | Real-model eval of hard requests (`npm run test:eval`) |
+| `tests/eval/` | Real-model eval of hard requests (`npm run test:eval`) and of everyday tasks on live sites (`realWorld.mjs`) |
 
 ## Limitations
 

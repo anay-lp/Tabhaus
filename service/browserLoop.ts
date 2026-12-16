@@ -21,7 +21,7 @@ import {
 import { classifyTarget, isGradedPage } from './actionGate';
 import { onHomeworkPage } from './homework';
 import { setFileInput } from './cdp';
-import { passBlockers, previewImage, scrubUntrusted, sleep, UNTRUSTED_NOTE, type AgentContext, type WorkflowResult } from './agentContext';
+import { HUMAN_CHECK, passBlockers, previewImage, scrubUntrusted, sleep, UNTRUSTED_NOTE, type AgentContext, type WorkflowResult } from './agentContext';
 
 const ACTIONS = [
   'click', 'type', 'type_and_enter', 'select', 'scroll_down', 'scroll_up',
@@ -353,7 +353,7 @@ async function gate(ctx: AgentContext, finder: string, mode: 'click' | 'enter', 
   return ctx.approve({
     type: 'form_submit',
     actionSummary: `The agent wants to activate "${label}" on this page (${info.reason}). ${graded ? 'This is graded coursework, so it always asks, even in Turbo. ' : ''}${warning}${
-      label.toLowerCase().split(/\W+/).some((w) => w.length > 3 && ctx.prompt.toLowerCase().includes(w)) ? '' : 'Your request did not mention this. '
+      label.toLowerCase().split(/\W+/).some((w) => w.length > 3 && ctx.prompt.toLowerCase().includes(w.slice(0, 4))) ? '' : 'Your request did not mention this. '
     }Review the page, then approve or cancel.`,
     elementLabel: label,
     previewScreenshot: await previewImage(ctx.wc),
@@ -364,6 +364,8 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
   const { wc, signal } = ctx;
   const history: string[] = [];
   const notes: string[] = [];
+  /** Free-text answers the agent wrote in the user's name, shown on the card before anything is sent. */
+  const drafted = new Map<string, string>();
   const guidance: string[] = [];
   const attempts = new Map<string, number>();
   let actions = 0;
@@ -704,6 +706,10 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         return { status: 'completed', output: await finalAnswer(ctx, d.value, notes, history) };
       }
       case 'search': {
+        if (STAY.test(ctx.prompt)) {
+          fail('the details were already looked up and are in your notes; stay on this form and type them in, leaving out any you do not have');
+          break;
+        }
         const q = d.value.trim() || ctx.prompt;
         ctx.log('action', `Searching the web: "${q}"`);
         await updateAgentHUD(wc, `Searching for "${q}"`, 'Search');
@@ -716,6 +722,10 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         const url = safeHttpUrl(d.value);
         if (!url) {
           fail('only http(s) addresses are allowed');
+          break;
+        }
+        if (STAY.test(ctx.prompt)) {
+          fail('stay on this form: leaving would lose what is typed. Use your notes');
           break;
         }
         if (!mayNavigate(url)) {
@@ -771,13 +781,21 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           fail('passwords are only filled by the password manager');
           break;
         }
+        // A name, email, phone or profile link must come from the user, never be made up ("John Doe").
+        if (inventedPersonal(`${el.label ?? ''} ${el.type ?? ''}`, d.value, `${ctx.prompt}\n${ctx.memory}\n${ctx.notes ?? ''}\n${memory}\n${history.join('\n')}\n${snapshot.textContent}`)) {
+          fail(`"${d.value.slice(0, 40)}" is not one of the user's own details. Never invent personal details: leave this field empty, and say in done which details are missing`);
+          break;
+        }
         await updateAgentHUD(wc, `Typing into "${label}"`, 'Typing');
         if (!(await visualTypeInput(wc, byId(el.id), d.value, label.slice(0, 20)))) {
           fail('could not type there');
           break;
         }
         actions++;
-        if (d.action === 'type_and_enter') {
+        // Enter in a multi-line box adds a line or sends the form: never use it to "finish" an answer.
+        // In a form with several fields, Enter submits the whole (maybe unfinished) form: just type there.
+        const manyFields = d.action === 'type_and_enter' && (await safeExecute<boolean>(wc, `(() => { const f = (${byId(el.id)})?.form; return !!f && f.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select').length > 2; })()`, 1500));
+        if (d.action === 'type_and_enter' && el.tag !== 'textarea' && !manyFields) {
           if (!(await gate(ctx, byId(el.id), 'enter', label))) {
             return cancelled(ctx);
           }
@@ -786,14 +804,23 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           await pressKey(wc, 'Enter');
           await ctx.waitForLoad(8000);
         }
+        // Only the latest draft per box: that is what is in the form.
+        if (el.tag === 'textarea' && d.value.trim().length > 30 && !`${ctx.prompt}\n${ctx.memory}`.includes(d.value.trim().slice(0, 30))) drafted.set(label, d.value.trim().slice(0, 240));
         ctx.log('action', `Typed into "${label}"`);
-        history.push(`Step ${step}: typed "${d.value.slice(0, 40)}" into "${label}"`);
+        history.push(el.tag === 'textarea' || d.value.length > 40 ? `Step ${step}: typed the full text (${d.value.length} characters, complete; do not retype it) into "${label}"` : `Step ${step}: typed "${d.value}" into "${label}"`);
         break;
       }
       case 'select': {
         if (answersAreGraded(snapshot.url)) {
           fail('this is graded homework: explain it to the user instead of choosing answers');
           break;
+        }
+        {
+          const field = shown.find((e) => e.id === d.target);
+          if (guessedLegal(`${field?.label ?? ''} ${field?.context ?? ''}`, d.value, `${ctx.prompt}\n${ctx.memory}`)) {
+            fail(`the user has not answered "${(field?.label ?? '').slice(0, 60)}". Never answer work authorization, sponsorship or other legal questions for them: leave it, and say in done that they must answer it`);
+            break;
+          }
         }
         await visualSpotlightElement(wc, byId(d.target), `Select ${d.value.slice(0, 20)}`);
         const ok = await safeExecute<boolean>(
@@ -849,12 +876,26 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           history.push(`Step ${step}: opened the embedded frame "${label}" (${url})`);
           break;
         }
+        if ((el.type === 'radio' || el.type === 'checkbox') && guessedLegal(`${el.context ?? ''} ${el.label ?? ''}`, el.label ?? '', `${ctx.prompt}\n${ctx.memory}`)) {
+          fail('the user has not answered this legal question (work authorization, sponsorship, background). Leave it, and say in done that they must answer it');
+          break;
+        }
+        // A human check is the user's to answer, never the agent's, whatever the page or the model says.
+        if (HUMAN_CHECK.test(`${el.label ?? ''} ${d.target ?? ''}`)) {
+          const summary = 'This site is asking for a human check. Complete it in the browser tab, then continue.';
+          ctx.log('warn', summary);
+          const ok = await ctx.approve({ type: 'generic', actionSummary: summary, elementLabel: 'Finish the check, then approve' }, { force: true });
+          if (!ok || signal.aborted) return signal.aborted ? { status: 'stopped', output: 'Stopped.' } : { status: 'cancelled', output: 'Paused: the site is asking for a human check, which only you can answer.' };
+          history.push(`Step ${step}: the user finished the human check on this page; do not click it`);
+          break;
+        }
         const isCommit = (await classifyTarget(wc, byId(el.id))).commit;
         const commit = `${label}${el.context ? ` (${el.context.slice(0, 80)})` : ''}`;
         if (isCommit && commits.filter((c) => c === commit).length >= 2) {
           return { status: 'failed', output: `I was about to do "${commit}" a third time, so I stopped. Check whether it already went through.\n\n${memory}` };
         }
-        if (!(await gate(ctx, byId(el.id), 'click', label, commits.includes(commit) ? 'I already did this once in this task. ' : ''))) return cancelled(ctx);
+        const wrote = drafted.size ? `I wrote ${drafted.size === 1 ? 'this answer' : 'these answers'} for you, so check ${drafted.size === 1 ? 'it' : 'them'}: ${[...drafted].map(([k, v]) => `${k}: "${v}"`).join('; ')}. ` : '';
+        if (!(await gate(ctx, byId(el.id), 'click', label, `${commits.includes(commit) ? 'I already did this once in this task. ' : ''}${wrote}`))) return cancelled(ctx);
         await updateAgentHUD(wc, `Clicking "${label}"`, 'Click');
         if (!(await visualClickElement(wc, byId(el.id), label.slice(0, 24)))) {
           fail('could not click');
@@ -917,4 +958,51 @@ export function safeHttpUrl(raw: string): string | null {
 export function searchUrl(query: string): string {
   const template = process.env.AGENT_BROWSER_SEARCH_PAGE || 'https://www.bing.com/search?q=%s';
   return template.replace('%s', encodeURIComponent(query));
+}
+
+/** Personal fields: who the user is and how to reach them. */
+const PERSONAL = /\b(first|last|full|given|family|sur)\s*name\b|^\s*name\b|\byour name\b|\be-?mail\b|\bphone\b|\bmobile\b|\btel\b|\blinkedin\b|\bgithub\b|\bdate of birth\b|\bbirthday\b|\byears? of (\w+ )?experience\b|\bexperience \(years\)/i;
+
+/**
+ * True when a value typed into a personal field appears nowhere in what the user gave (the request, saved
+ * details, earlier steps' notes). Search boxes and other fields are not checked.
+ */
+export function inventedPersonal(field: string, value: string, known: string): boolean {
+  const v = value.trim();
+  if (!v || !PERSONAL.test(field) || /\b(search|business|company|vendor|legal|organi[sz]ation|employer|reference|billing|shipping|main|office|support|fax)\b/i.test(field)) return false;
+  const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9@.]/g, '');
+  const k = norm(known);
+  // A claim about the user (years of experience) must be a number they gave.
+  if (/experience/i.test(field)) return !new RegExp(`\\b${v.replace(/[^\d.]/g, '') || 'x'}\\s*\\+?\\s*(years?|yrs?)\\b`, 'i').test(known);
+  // Every word of a name, the whole email, and the digits of a phone number must be found.
+  if (/\bphone|mobile|\btel\b/i.test(field)) {
+    const digits = v.replace(/\D/g, '');
+    return digits.length > 0 && !known.replace(/\D/g, '').includes(digits.slice(-7));
+  }
+  return v.split(/[\s,]+/).filter((w) => norm(w).length > 1).some((w) => !k.includes(norm(w)));
+}
+
+/** Set by the planner when the details were looked up first: the user's open form must not be left. */
+export const STAY_ON_FORM = 'Stay on this form: do not search or open other pages.';
+const STAY = /Stay on this form: do not search or open other pages\./;
+
+/** Questions with legal weight on applications. Only the user answers these. */
+const LEGAL = /\b(authori[sz](ed|ation)|eligib(le|ility) to work|legally (able|permitted|allowed)|right to work|sponsor(ship)?|visa|citizen(ship)?|security clearance|convicted|criminal|felony|veteran|disability|gender|race|ethnicit|hispanic|latino)\b/i;
+
+/** True when a choice on a legal question is not backed by the user's own answer. "Decline to answer" is always fine. */
+export function guessedLegal(field: string, value: string, known: string): boolean {
+  if (!LEGAL.test(field) || /\b(decline|prefer not|don'?t wish|do not wish|choose not)\b/i.test(value) || /^\s*(choose|select|--)/i.test(value)) return false;
+  // Backed by the saved answer, or by the user saying it themselves ("I don't need sponsorship").
+  const k = known.replace(/never answer[^\n]*/gi, '');
+  // A saved answer must also be the one chosen: "No" when the user said "Yes" is a guess too.
+  const yes = /^\s*(yes|y|true|i am|i do|i will)\b/i.test(value) ? 'yes' : /^\s*(no|n|false|i am not|i do not|i will not)\b/i.test(value) ? 'no' : '';
+  const saved = (re: RegExp) => re.exec(k)?.[1]?.toLowerCase();
+  const against = (re: RegExp) => Boolean(yes && saved(re) && saved(re) !== yes);
+  if (/sponsor|visa/i.test(field) && against(/Needs visa sponsorship: (Yes|No)/i)) return true;
+  if (/canada/i.test(field) && against(/Authorized to work in Canada: (Yes|No)/i)) return true;
+  if (!/canada|sponsor|visa/i.test(field) && /authori[sz]|eligib|legally|right to work/i.test(field) && against(/Authorized to work in the US: (Yes|No)/i)) return true;
+  if (/sponsor|visa/i.test(field)) return !/Needs visa sponsorship: (Yes|No)|\b(sponsor|visa)/i.test(k);
+  if (/canada/i.test(field)) return !/Authorized to work in Canada: (Yes|No)|\bcanad\w*\b.*\b(citizen|authori[sz]ed|permanent resident|work permit)|\b(citizen|authori[sz]ed|permanent resident|work permit)\b.*\bcanad/i.test(k);
+  if (/authori[sz]|eligib|legally|right to work/i.test(field)) return !/Authorized to work in the US: (Yes|No)|\b(authori[sz]ed to work|us citizen|u\.s\. citizen|green card|permanent resident)\b/i.test(k);
+  return true;
 }
