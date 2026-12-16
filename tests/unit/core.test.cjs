@@ -820,4 +820,6 @@ test('applications: work authorization and sponsorship are never guessed', () =>
   assert.equal(b.guessedLegal('Gender', 'Decline to answer', none), false);
   assert.equal(b.guessedLegal('Have you been convicted of a felony?', 'No', none), true);
   assert.equal(b.guessedLegal('Years of experience', '2', none), false);
+  assert.equal(b.guessedLegal('Will you need visa sponsorship?', 'No', `${none}\nNeeds visa sponsorship: Yes`), true);
+  assert.equal(b.guessedLegal('Are you authorized to work in the US?', 'No', `${none}\nAuthorized to work in the US: Yes`), true);
 });

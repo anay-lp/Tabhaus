@@ -365,7 +365,7 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
   const history: string[] = [];
   const notes: string[] = [];
   /** Free-text answers the agent wrote in the user's name, shown on the card before anything is sent. */
-  const drafted: string[] = [];
+  const drafted = new Map<string, string>();
   const guidance: string[] = [];
   const attempts = new Map<string, number>();
   let actions = 0;
@@ -802,9 +802,10 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           await pressKey(wc, 'Enter');
           await ctx.waitForLoad(8000);
         }
-        if (el.tag === 'textarea' && d.value.trim().length > 30 && !`${ctx.prompt}\n${ctx.memory}`.includes(d.value.trim().slice(0, 30))) drafted.push(`${label}: "${d.value.trim().slice(0, 240)}"`);
+        // Only the latest draft per box: that is what is in the form.
+        if (el.tag === 'textarea' && d.value.trim().length > 30 && !`${ctx.prompt}\n${ctx.memory}`.includes(d.value.trim().slice(0, 30))) drafted.set(label, d.value.trim().slice(0, 240));
         ctx.log('action', `Typed into "${label}"`);
-        history.push(`Step ${step}: typed "${d.value.slice(0, 40)}" into "${label}"`);
+        history.push(el.tag === 'textarea' || d.value.length > 40 ? `Step ${step}: typed the full text (${d.value.length} characters, complete; do not retype it) into "${label}"` : `Step ${step}: typed "${d.value}" into "${label}"`);
         break;
       }
       case 'select': {
@@ -891,7 +892,7 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
         if (isCommit && commits.filter((c) => c === commit).length >= 2) {
           return { status: 'failed', output: `I was about to do "${commit}" a third time, so I stopped. Check whether it already went through.\n\n${memory}` };
         }
-        const wrote = drafted.length ? `I wrote ${drafted.length === 1 ? 'this answer' : 'these answers'} for you, so check ${drafted.length === 1 ? 'it' : 'them'}: ${drafted.join('; ')}. ` : '';
+        const wrote = drafted.size ? `I wrote ${drafted.size === 1 ? 'this answer' : 'these answers'} for you, so check ${drafted.size === 1 ? 'it' : 'them'}: ${[...drafted].map(([k, v]) => `${k}: "${v}"`).join('; ')}. ` : '';
         if (!(await gate(ctx, byId(el.id), 'click', label, `${commits.includes(commit) ? 'I already did this once in this task. ' : ''}${wrote}`))) return cancelled(ctx);
         await updateAgentHUD(wc, `Clicking "${label}"`, 'Click');
         if (!(await visualClickElement(wc, byId(el.id), label.slice(0, 24)))) {
@@ -991,6 +992,13 @@ export function guessedLegal(field: string, value: string, known: string): boole
   if (!LEGAL.test(field) || /\b(decline|prefer not|don'?t wish|do not wish|choose not)\b/i.test(value) || /^\s*(choose|select|--)/i.test(value)) return false;
   // Backed by the saved answer, or by the user saying it themselves ("I don't need sponsorship").
   const k = known.replace(/never answer[^\n]*/gi, '');
+  // A saved answer must also be the one chosen: "No" when the user said "Yes" is a guess too.
+  const yes = /^\s*(yes|y|true|i am|i do|i will)\b/i.test(value) ? 'yes' : /^\s*(no|n|false|i am not|i do not|i will not)\b/i.test(value) ? 'no' : '';
+  const saved = (re: RegExp) => re.exec(k)?.[1]?.toLowerCase();
+  const against = (re: RegExp) => Boolean(yes && saved(re) && saved(re) !== yes);
+  if (/sponsor|visa/i.test(field) && against(/Needs visa sponsorship: (Yes|No)/i)) return true;
+  if (/canada/i.test(field) && against(/Authorized to work in Canada: (Yes|No)/i)) return true;
+  if (!/canada|sponsor|visa/i.test(field) && /authori[sz]|eligib|legally|right to work/i.test(field) && against(/Authorized to work in the US: (Yes|No)/i)) return true;
   if (/sponsor|visa/i.test(field)) return !/Needs visa sponsorship: (Yes|No)|\b(sponsor|visa)/i.test(k);
   if (/canada/i.test(field)) return !/Authorized to work in Canada: (Yes|No)|\bcanad\w*\b.*\b(citizen|authori[sz]ed|permanent resident|work permit)|\b(citizen|authori[sz]ed|permanent resident|work permit)\b.*\bcanad/i.test(k);
   if (/authori[sz]|eligib|legally|right to work/i.test(field)) return !/Authorized to work in the US: (Yes|No)|\b(authori[sz]ed to work|us citizen|u\.s\. citizen|green card|permanent resident)\b/i.test(k);

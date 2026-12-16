@@ -231,12 +231,12 @@ export async function extractPageSnapshot(page: Page): Promise<PageSnapshot> {
         if (el.type === 'checkbox' || el.type === 'radio') {
           item.checked = el.checked;
         } else if (el.type !== 'password' && el.type !== 'file' && el.value) {
-          item.value = el.value.slice(0, 80);
+          item.value = el.value.length > 80 ? `${el.value.slice(0, 80)}… (shortened)` : el.value;
         }
         if (el.disabled) item.disabled = true;
       } else if (el instanceof HTMLTextAreaElement) {
         if (el.placeholder) item.placeholder = el.placeholder;
-        if (el.value) item.value = el.value.slice(0, 80);
+        if (el.value) item.value = el.value.length > 600 ? `${el.value.slice(0, 600)}… (${el.value.length} characters in all)` : el.value;
         if (el.disabled) item.disabled = true;
       } else if (el instanceof HTMLSelectElement) {
         item.options = Array.from(el.options)
@@ -404,11 +404,11 @@ const WEBCONTENTS_SNAPSHOT_SCRIPT = `(() => {
       item.type = el.type || 'text';
       if (el.placeholder) item.placeholder = el.placeholder;
       if (el.type === 'checkbox' || el.type === 'radio') item.checked = el.checked;
-      else if (el.type !== 'password' && el.type !== 'file' && el.value) item.value = el.value.slice(0, 80);
+      else if (el.type !== 'password' && el.type !== 'file' && el.value) item.value = el.value.length > 80 ? el.value.slice(0, 80) + '… (shortened)' : el.value;
       if (el.disabled) item.disabled = true;
     } else if (el instanceof HTMLTextAreaElement) {
       if (el.placeholder) item.placeholder = el.placeholder;
-      if (el.value) item.value = el.value.slice(0, 80);
+      if (el.value) item.value = el.value.length > 600 ? el.value.slice(0, 600) + '… (' + el.value.length + ' characters in all)' : el.value;
       if (el.disabled) item.disabled = true;
     } else if (el instanceof HTMLSelectElement) {
       item.options = Array.from(el.options).slice(0, 15).map((o) => o.text.trim()).filter(Boolean);
