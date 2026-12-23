@@ -4,6 +4,9 @@ import { HUMAN_CHECK, scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } fro
 import { safeHttpUrl } from './browserLoop';
 import { withIsolatedPage } from './headlessBrowser';
 
+import { type Offer, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
+export type ItemLink = Offer;
+
 export interface ResearchSource {
   title: string;
   url: string;
@@ -18,6 +21,11 @@ export interface ResearchSource {
   worth?: { name: string; fact: string };
   /** Car listings parsed by code, cheapest first. */
   cards?: string[];
+  /** Each listing card's price, mileage, name and own page, as "$12,345 77k mi 2023 Ford F-150 -> address", read from the page's links. */
+  listingLinks?: string[];
+  /** Links on the page to a product, hotel or other named thing, with the price beside it when there is one. */
+  items?: ItemLink[];
+  offers?: Offer[];
   /** A job posting's own structured data, when the page has it. */
   job?: JobInfo;
 }
@@ -202,8 +210,21 @@ interface Car {
   name: string;
 }
 
-/** The car a question wants to buy: "cheapest 2024 Cadillac Escalade". */
-function carAsked(q: string): Car | null {
+/** People name a well-known model without its make: "cheapest 2023 f150". */
+// shortcut: common US models only; another model needs its make in the question.
+const MODEL_MAKES: Record<string, string> = {
+  Ford: 'f-?[1-4]50|bronco|explorer|escape|mustang|maverick|ranger|expedition', Chevrolet: 'silverado|tahoe|suburban|equinox|traverse|malibu|camaro|corvette|colorado|trailblazer',
+  GMC: 'sierra|yukon|acadia|terrain', Cadillac: 'escalade', Ram: '[123]500', Dodge: 'durango|charger|challenger', Jeep: 'wrangler|grand cherokee|cherokee|gladiator|compass',
+  Toyota: 'tacoma|tundra|camry|corolla|rav4|highlander|4runner|prius|sienna|sequoia', Honda: 'civic|accord|cr-?v|pilot|odyssey|ridgeline|hr-?v', Nissan: 'altima|rogue|sentra|frontier|pathfinder|titan',
+  Hyundai: 'elantra|tucson|santa fe|sonata|palisade|kona', Kia: 'telluride|sorento|sportage|forte', Subaru: 'outback|forester|crosstrek|impreza', Tesla: 'model [3sxy]|cybertruck', Volkswagen: 'jetta|tiguan|atlas|golf',
+};
+
+/** The car a question wants to buy: "cheapest 2024 Cadillac Escalade", "cheapest 2023 f150". */
+function carAsked(question: string): Car | null {
+  let q = question;
+  for (const [make, models] of Object.entries(MODEL_MAKES)) q = q.replace(new RegExp(`\\b((?:19|20)\\d{2})\\s+(?=(?:${models})\\b)`, 'i'), `$1 ${make} `);
+  // Listing sites file it as "F-150"; people type "f150" and "crv".
+  q = q.replace(/\bf-?([1-4]50)\b/gi, 'F-$1').replace(/\b([ch])r-?v\b/gi, (_m, l: string) => `${l.toUpperCase()}R-V`);
   const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)(?:\\s+([a-z0-9][a-z0-9-]*))?`, 'i').exec(q);
   if (!car || !LISTINGS.test(q)) return null;
   const make = { chevy: 'chevrolet', vw: 'volkswagen', mercedes: 'mercedes-benz' }[car[2].toLowerCase()] ?? car[2].toLowerCase().replace(/\s+/g, '_');
@@ -265,6 +286,9 @@ export function carCards(question: string, text: string, max = 5): string[] {
     const line = [`$${price[1]}`, `${m[2]} mi`, `${car.year} ${car.label} ${car.name} ${m[1].trim()}`.trim(), seller?.trim(), place].filter(Boolean).join(', ');
     found.set(line, Number(price[1].replace(',', '')));
   }
+  // Carvana: "2023 Ford F150 SuperCrew CabXLT 5 1/2 ft51k milesCurrent price:$30,590".
+  for (const m of text.matchAll(new RegExp(`${car.year} ${make} ${name}(?! ?(?:ESV|MAX|L)\\b)([^$]{0,80}?)(\\d{1,3}k) miles\\s*Current price:\\s*\\$(\\d{1,3},\\d{3})`, 'gi')))
+    found.set(`$${m[3]}, ${m[2]} mi, ${car.year} ${car.label} ${car.name} ${m[1].trim()}`, Number(m[3].replace(',', '')));
   return [...found].sort((x, y) => x[1] - y[1]).slice(0, max).map(([l]) => l);
 }
 
@@ -332,7 +356,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       await Promise.race([tab.loadURL(url), sleep(14_000, signal)]);
       if (tab.isDestroyed()) return null;
       const grab = () =>
-        safeExecute<{ title: string; text: string; links: string; job: string }>(
+        safeExecute<{ title: string; text: string; links: string; job: string; cardLinks: string[]; items: ItemLink[]; blocks: string[] }>(
           tab,
           `(() => {
             const root = (document.querySelector('article, main, [role="main"], #content') || document.body).cloneNode(true);
@@ -358,7 +382,54 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
                 break;
               } catch {}
             }
-            return { title: document.title, text: lines.join('\\n').slice(0, 12000), links, job };
+            // A listing card's own page: its link, with the price shown on the card around it.
+            const cardSeen = new Set();
+            const cardPrice = /\\$\\s?\\d{1,3}(,\\d{3})+(?!\\s*\\/\\s*mo)/;
+            const isListing = /\\/(vehicledetail|vehicle|vdp|listing|listings|inventory|details)\\/[^?#]*\\d{4,}|\\/(19|20)\\d{2}\\/[\\w-]+\\/[\\w-]+\\/\\d{6,}|[?&#](listing|listingId|vin)=\\w{4,}/i;
+            const cardLinks = Array.from(document.querySelectorAll('a[href]'))
+              .filter((a) => isListing.test(a.href))
+              .map((a) => {
+                // The car's number is in the path on most sites; what follows it there is only tracking.
+                const href = (/\\d{4,}/.test(a.pathname) ? a.origin + a.pathname : a.href.replace(/#(?!listing=).*$/, '')).slice(0, 300);
+                if (cardSeen.has(href)) return '';
+                let c = a;
+                for (let k = 0; k < 8 && c.parentElement && !cardPrice.test(c.innerText || ''); k++) c = c.parentElement;
+                const m = cardPrice.exec(c.innerText || '');
+                // A box with several cars in it: the price belongs to one of the others.
+                if (!m || new Set(Array.from(c.querySelectorAll('a[href]')).filter((x) => isListing.test(x.href)).map((x) => x.pathname)).size > 1) return '';
+                const name = /(19|20)\\d{2} [A-Z][^\\n$]{2,60}/.exec((a.getAttribute('aria-label') || '') + '\\n' + (c.innerText || ''));
+                cardSeen.add(href);
+                const mi = /(\\d{1,3}(?:,\\d{3})|\\d{1,3}(?:\\.\\d)?k)\\s*mi(?:les)?(?! away)/i.exec(c.innerText || '');
+                return m[0].replace(/\\s/g, '') + (mi ? ' ' + mi[1] + ' mi' : '') + (name ? ' ' + name[0].replace(/ -> /g, ' ').trim() : '') + ' -> ' + href;
+              })
+              .filter(Boolean)
+              .slice(0, 60);
+            // Every named thing the page links to. "$70 at Amazon" buttons take the name of the heading above them.
+            const heads = Array.from(document.querySelectorAll('h1, h2, h3, h4'));
+            const money = /\\$\\s?\\d[\\d,]*(\\.\\d{2})?/;
+            const itemSeen = new Set();
+            const items = [];
+            for (const a of Array.from(document.querySelectorAll('a[href]'))) {
+              if (items.length >= 400) break;
+              if (!/^https?:/.test(a.href) || a.closest('nav, header, footer') || a.href.split('#')[0] === location.href.split('#')[0]) continue;
+              const img = a.querySelector('img[alt]');
+              const own = (a.innerText || '').replace(/\\s+/g, ' ').trim();
+              let name = [own, a.getAttribute('aria-label'), a.title, img && img.alt].map((t) => (t || '').replace(/\\s+/g, ' ').trim()).find((t) => t.length >= 6 && /[a-z]{3}/i.test(t) && !/^(\\$|shop|buy|see|check|view|get|read|learn|add|order|from|at|save|more|amazon|walmart|best buy|target|price)\\b/i.test(t)) || '';
+              const button = !name && (money.test(own) || /^(shop|buy|see|check|view|get|order|at|from|amazon|walmart|best buy|target|price)\\b/i.test(own));
+              if (button) {
+                const above = heads.filter((h) => h.compareDocumentPosition(a) & 4).pop();
+                name = above ? (above.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+              }
+              if (name.length < 4) continue;
+              let price = (money.exec(own) || [''])[0];
+              for (let c = a.parentElement, k = 0; !price && c && k < 5 && (c.innerText || '').length < 500; k++, c = c.parentElement) price = (money.exec(c.innerText || '') || [''])[0];
+              const key = name + a.href;
+              if (itemSeen.has(key)) continue;
+              itemSeen.add(key);
+              items.push({ name: name.slice(0, 200), price: price.replace(/\\s/g, ''), url: a.href.slice(0, 600) });
+            }
+            const blocks = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).slice(0,20).map(s => s.textContent || '').filter(t => t.length <= 200000);
+            return { blocks, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
           })()`,
           4000
         );
@@ -384,7 +455,9 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       })();
       // The posting's own data goes first in its text, where the notes and the date check can see it.
       const head = job ? `Posting data: ${job.title}${job.company ? ` at ${job.company}` : ''}${job.datePosted ? `, posted ${job.datePosted}` : ''}${job.remote ? ', remote' : ''}${job.place ? `, ${job.place}` : ''}${job.experience ? `, experience: ${job.experience}` : ''}\n` : '';
-      return { title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job };
+      const offers = offersFromJson(page.blocks ?? [], tab.getURL() || url);
+      const facts = offers.slice(0, 10).map(({url: _, ...data}) => JSON.stringify(data)).join('\n');
+      return { offers, title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + (facts ? facts + '\n' : '') + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')), items: (page.items ?? []).filter((x) => !!safeHttpUrl(x.url)) };
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -444,6 +517,248 @@ export function listingBlocks(text: string, max = 5): string[] {
     i = j - 1;
   }
   return out;
+}
+
+/** Thousands of miles in "92k miles" or "60,554 mi", not "6 mi away". */
+function kMiles(t: string): number {
+  const m = /(\d{1,3}),\d{3}\s*mi|(\d{1,3})(?:\.\d)?k\s*mi/i.exec(t);
+  return m ? Number(m[1] ?? m[2]) : NaN;
+}
+
+/** The pages of the cars at the price a line gives. Several at one price are told apart by mileage when it is there. */
+function pagesAt(block: string, links: string[] | undefined): string[] {
+  const price = /\$\s?(\d{1,3}(?:,\d{3})+)/.exec(block)?.[1];
+  if (!price || !links?.length) return [];
+  const hits = links.filter((l) => l.split(' ')[0] === `$${price}`);
+  const near = hits.filter((l) => Math.abs(kMiles(l.split(' -> ')[0]) - kMiles(block)) <= 1);
+  return [...new Set((hits.length > 1 && near.length ? near : hits).map((l) => l.split(' -> ')[1]))];
+}
+
+/** Leaves out cards for another year or model: results for a 2022 Tacoma also show 2021 ones, some at the same price. */
+export function linksFor(question: string, links: string[] | undefined): string[] {
+  const car = carAsked(question);
+  if (!car || !links) return links ?? [];
+  const plain = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return links.filter((l) => {
+    const name = /\b(?:19|20)\d{2} [A-Z].*(?= -> )/.exec(l)?.[0];
+    return !name || (name.startsWith(car.year) && plain(name).includes(plain(car.name)));
+  });
+}
+
+/** A listing's own page: "" when none matches, or several do. */
+export function listingLink(block: string, links: string[] | undefined): string {
+  const pages = pagesAt(block, links);
+  return pages.length === 1 ? pages[0] : '';
+}
+
+const PRODUCT_URL = /\/(dp|gp\/product|ip|p|pd|prd|product|products|itm|item|sku|buy|shop\/buy[\w-]*)\/|\/site\/[^?]+\/\d+\.p|\/(hotel|hotels|rooms|homedetails|apartments?|listing|details)\/|[?&](sku|skuId|itemId|productId)=/i;
+// Words that make it another product: "AirPods Pro 3" is not "AirPods Max", and a case for it is not it.
+const VARIANT = new Set('pro max mini plus ultra lite air se super ti xl xt case cases cover covers strap charger adapter replacement parts cushion cushions tips refurbished renewed used manual bundle'.split(' '));
+const nameWords = (t: string) => (t.toLowerCase().replace(/[’']/g, '').match(/[a-z0-9]+/g) ?? []).filter((w) => !/^(the|an?|for|with|in|and|new|of|by|at|on|to)$/.test(w));
+
+/** How well a link's own name fits a product's name, 0 to 1. Numbers and variant words must all agree. */
+export function sameItem(name: string, label: string): number {
+  const want = [...new Set(nameWords(name))];
+  const has = new Set(nameWords(label));
+  if (!want.length || (want.length === 1 && want[0].length < 4)) return 0;
+  if (want.some((w) => (/\d/.test(w) || VARIANT.has(w)) && !has.has(w))) return 0;
+  if ([...has].some((w) => VARIANT.has(w) && !want.includes(w))) return 0;
+  const share = want.filter((w) => has.has(w)).length / want.length;
+  return share >= 0.75 ? share : 0;
+}
+
+const SHOPS = ['amazon', 'walmart', 'bestbuy', 'target', 'newegg', 'ebay', 'costco', 'homedepot', 'lowes', 'wayfair', 'bhphotovideo'];
+const shopsIn = (t: string) => SHOPS.filter(x => new RegExp('\\b' + x + '\\b', 'i').test(t.replace(/best buy/ig, 'bestbuy').replace(/home depot/ig,'homedepot').replace(/b&h photo video/ig,'bhphotovideo')));
+
+function candidate(x: Offer, line: string, topic = '') {
+  const location = topic.replace(/,\s*([a-z ]+?)(?=\s+(?:for|right|under|with|on)\b|[.?!]|$)/ig, (m, region: string) =>
+    STATE_ABBR[region.toLowerCase()] ? ', ' + STATE_ABBR[region.toLowerCase()] : m);
+  if (!webAddress(x.url) || !placeMatches(location, x)) return false;
+  const u = new URL(x.url);
+  const shop = SHOPS.find(h => u.hostname === h+'.com' || u.hostname.endsWith('.'+h+'.com'));
+  for (const sellers of [shopsIn(line), shopsIn(topic)]) {
+    if (sellers.length && (!shop || !sellers.includes(shop))) return false;
+  }
+  return PRODUCT_URL.test(u.pathname + u.search) && !/\/(reviews?|search|category|compare)\//i.test(u.pathname);
+}
+
+// Session-only host signals. Never store queries, prices, or full URLs.
+const siteHistory = new Map<string, { time: number; success: boolean }>();
+function remember(url: string, success: boolean) {
+  const host = new URL(url).hostname;
+  siteHistory.delete(host);
+  siteHistory.set(host, {time: Date.now(), success});
+  if (siteHistory.size > 128) siteHistory.delete(siteHistory.keys().next().value!);
+}
+function priority(url: string) {
+  const h = siteHistory.get(new URL(url).hostname);
+  return !h || Date.now() - h.time > 600000 ? 0 : h.success ? 1 : -1;
+}
+
+export function verifiedOffer(topic: string, name: string, price: string | undefined, line: string, page: ResearchSource) {
+  if (isBlockedPage(page) || !candidate({url: page.url, name: page.title}, line, topic) || /not found|access denied|page unavailable/i.test(page.title)) return '';
+  const key = (u: string) => new URL(u).origin + new URL(u).pathname.replace(/\/$/, '');
+  const offers = (page.offers ?? []).filter(x => webAddress(x.url) && key(x.url) === key(page.url) && sameItem(name, x.name));
+  if (offers.length) {
+    const valid = offers.filter(x => fitsOffer(topic, price, x) && candidate(x, line, topic));
+    const urls = new Set(valid.map(x => x.url));
+    if (urls.size !== 1 || offers.some(x => urls.has(x.url) && !valid.includes(x))) return '';
+    return valid[0].url;
+  }
+  if (page.offers?.length || !sameItem(name, page.title) || /out of stock|sold out|no longer available/i.test(page.text.slice(0,1200))) return '';
+  const prices = [...new Set((page.text.slice(0,1200).match(/\$\s?\d[\d,]*(?:\.\d{2})?/g) ?? []).map(dollars))];
+  return fitsOffer(topic, price, {name: page.title, url: page.url, price: prices.length === 1 ? String(prices[0]) : undefined}) ? page.url : '';
+}
+
+/** The best link for a named product: the same name, then the shop its line names, the same price, a shop's own product page. */
+export function itemLink(name: string, price: string | undefined, items: ItemLink[], line = ''): string {
+  const scored = items.filter(x => candidate(x, line) && (!price || !x.price || dollars(price) === dollars(x.price)))
+    .map(x => ({url: x.url, s: sameItem(name, x.name) * (price && dollars(price) === dollars(x.price) ? 2 : 1)}))
+    .filter(x => x.s > 0).sort((a,b) => b.s - a.s);
+  const url = scored[0]?.url ?? '';
+  if (scored.some(x => x.s === scored[0].s && x.url !== url)) return '';
+  // Amazon's address without the review site's referral tag.
+  return url.replace(/^(https:\/\/www\.amazon\.com\/(?:[^/?]+\/)?dp\/\w{10}).*$/, '$1');
+}
+
+/** Turns the first mention of each named product into a link, leaving lines that already have one alone. */
+export function linkNames(answer: string, found: Array<{ name: string; url: string }>): string {
+  const lines = answer.split('\n');
+  // Longest first: "AirPods Pro 3" before "AirPods".
+  for (const { name, url } of [...found].sort((a, b) => b.name.length - a.name.length)) {
+    const i = lines.findIndex((l) => !/^\s*(#|\*\*Note)/.test(l) && !/\]\(http/.test(l) && l.toLowerCase().includes(name.toLowerCase()));
+    if (i < 0 || !url) continue;
+    const at = lines[i].toLowerCase().indexOf(name.toLowerCase());
+    lines[i] = `${lines[i].slice(0, at)}[${lines[i].slice(at, at + name.length)}](${url.replace(/\(/g, '%28').replace(/\)/g, '%29')})${lines[i].slice(at + name.length)}`;
+  }
+  return lines.join('\n');
+}
+
+const SHOPPING = /\b(cheap(est)?|lowest|least expensive|affordable|budget|deals?|for sale|prices?|cost|buy|purchase|shop|order|under \$?\d|(under|around|below|about) \d+ (dollars|bucks)|best|good|great|top|recommend(ed|ations?)?|suggest|gifts?|hotels?|rent(als?)?|apartments?)\b/i;
+
+/** Every product, hotel or other thing to buy or book that the answer names gets a link: from the pages read, else by searching its name. */
+async function linkItems(topic: string, answer: string, used: ResearchSource[], hits: SearchHit[], o: ResearchOptions): Promise<string> {
+  if (!SHOPPING.test(topic) || /\b(flights?|airfare|plane tickets?)\b/i.test(topic)) return answer;
+  const fast = o.settings.roles?.action?.model && o.settings.roles.action.baseUrl;
+  const extract = (role: 'action' | 'planner') => askRoleJson<{ items: Array<{ name: string; price?: string }> }>(
+    role,
+    o.settings,
+    [
+      { role: 'system', content: 'List the products, hotels, rentals or other things to buy or book that the answer offers the user. Copy each name exactly as the answer writes it, with brand and model, without price, colour lists or notes. Give its price if the answer has one. Leave out shops, websites, cities, flights, people, companies and recipes. Give an empty list when the answer offers nothing to buy or book.' },
+      { role: 'user', content: `QUESTION: ${topic}\n\nANSWER:\n${answer.slice(0, 5000)}` },
+    ],
+    { type: 'object', properties: { items: { type: 'array', maxItems: 10, items: { type: 'object', properties: { name: { type: 'string', maxLength: 140 }, price: { type: 'string', maxLength: 20 } }, required: ['name'] } } }, required: ['items'] },
+    { signal: o.signal, maxTokens: 600 }
+  );
+  const first = fast ? await extract('action').catch(() => null) : null;
+  const named = Array.isArray(first?.items) && first.items.length ? first : await extract('planner').catch(() => ({items: []}));
+  if (o.signal.aborted) throw new Error('Aborted');
+  const names = (Array.isArray(named.items) ? named.items : []).filter((x) => typeof x?.name === 'string' && x.name.trim().length >= 4 && !/[[\]]/.test(x.name) && answer.toLowerCase().includes(x.name.trim().toLowerCase())).slice(0, 10);
+  if (!names.length) {
+    if (/\$\s?\d/.test(answer) && /\b(cheapest|lowest|buy|purchase|hotels?|rent|apartments?)\b/i.test(topic)) {
+      return '**Individual listings could not be verified.**\n\n' + answer.replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/g, '$1');
+    }
+    return answer;
+  }
+  answer = answer.replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/g, '$1');
+  // A product's own page, read or found by the search, counts under its title.
+  const own = [...used, ...hits].filter((x) => PRODUCT_URL.test(x.url)).map((x) => ({ name: x.title, url: x.url }));
+  const known = [...used.flatMap((u) => [...(u.offers ?? []), ...(u.items ?? [])]), ...own];
+  if (names.length) o.progress('Finding the link for each item');
+  const originals = answer.split('\n');
+  const reads = new Map<string, Promise<ResearchSource | null>>();
+  const found = await pool(names.map((x, k) => ({ ...x, k })), 3, async ({ name, price, k }) => {
+    name = name.trim();
+    const seen = names.slice(0, k).filter((x) => x.name.trim().toLowerCase() === name.toLowerCase()).length;
+    const index = originals.map((l,i) => l.toLowerCase().includes(name.toLowerCase()) ? i : -1).filter(i => i >= 0)[seen];
+    const line = originals[index] ?? '';
+    if (!line || (line.match(/\$\s?\d/g)?.length ?? 0) > 1) return {name, url: '', index};
+    price = line.match(/\$\s?\d[\d,]*(?:\.\d{1,2})?/)?.[0] ?? (typeof price === 'string' && Number.isFinite(dollars(price)) ? price : undefined);
+    const tried = new Set<string>();
+    const check = async (items: Offer[]) => {
+      const choices = items.filter(x => candidate(x, line, topic) && sameItem(name, x.name) && (!price || !x.price || dollars(x.price) === dollars(price)))
+        .sort((a,b) => sameItem(name,b.name) - sameItem(name,a.name) || priority(b.url) - priority(a.url));
+      for (const x of choices) {
+        if (tried.has(x.url)) continue;
+        if (tried.size >= 3 || o.signal.aborted) break;
+        tried.add(x.url);
+        if (!reads.has(x.url)) {
+          const knownPage = used.find(u => u.url === x.url);
+          if (!knownPage && reads.size >= 12) break;
+          reads.set(x.url, knownPage ? Promise.resolve(knownPage) : readPageIsolated(x.url, o.signal).catch(() => null));
+        }
+        const page = await reads.get(x.url);
+        remember(x.url, !!page && !isBlockedPage(page));
+        if (!page) continue;
+        const url = verifiedOffer(topic, name, price, line, page);
+        if (url) return url;
+      }
+      return '';
+    };
+    let url = await check(known);
+    if (!url && tried.size < 3 && !o.signal.aborted) {
+      const seller = shopsIn(line)[0];
+      const query = [name, seller ? 'site:' + seller + '.com' : topic.slice(0,120)].join(' ');
+      const more = await webSearch(query, o.signal).catch(() => [] as SearchHit[]);
+      url = await check(more.map(h => ({name: h.title, url: h.url})));
+    }
+    return { name, url, index };
+  });
+  if (o.signal.aborted) throw new Error('Aborted');
+  return originals.map((line, i) => {
+    const matches = found.filter(x => x.index === i);
+    const spans: Array<{start:number; end:number; text:string}> = [];
+    for (const {name,url} of matches.sort((a,b) => b.name.length - a.name.length)) {
+      const start = line.toLowerCase().indexOf(name.toLowerCase());
+      const end = start + name.length;
+      if (!url || start < 0 || spans.some(s => start < s.end && end > s.start)) continue;
+      spans.push({start,end,text:linkNames(name,[{name,url}])});
+    }
+    for (const span of spans.sort((a,b) => b.start - a.start)) line = line.slice(0,span.start) + span.text + line.slice(span.end);
+    if (matches.some(x => !x.url) || (!matches.length && /\$\d/.test(line) && /\b(cheapest|buy|rent|hotel|lowest)\b/i.test(topic))) {
+      return '**Unverified option** ' + line.replace(/\bthe cheapest\b/ig, 'a possible option');
+    }
+    return line;
+  }).join('\n');
+}
+
+// A results page is never an individual bookable fare.
+export function flightResults(topic: string, answer: string, url: string) {
+  const nonstop = /\bnon[ -]?stop\b/i.test(topic);
+  const miami = /\bto (?:miami|MIA)\b/i.test(topic);
+  return answer.split('\n').map(line => {
+    if (!/\$\s?\d/.test(line)) return line;
+    if ((nonstop && /\b(?:via|[1-9] stops?|layover)\b/i.test(line)) || (miami && /\bFLL\b/.test(line))) {
+      return '**Alternative outside your request** ' + line.replace(/\bthe cheapest\b/ig,'an alternative');
+    }
+    return !url || line.includes('](http') ? line : line + ' [Check route and dates](' + url.replace(/\(/g,'%28').replace(/\)/g,'%29') + ')';
+  }).join('\n');
+}
+
+/** Takes the price out of a fact that estimates what a car is worth: nobody can buy that one. */
+export function withoutGuidePrice(source: string, fact: string): string {
+  const guide = /\b(price guide|values?|valuation|msrp|reviews?|price trends?|depreciation)\b/i.test(source) || /\b(start(s|ing)? (at|from)|average|avg|msrp|worth|estimated?|fair (purchase|market)|typical(ly)?|ranges?|resale|trade-in|originally)\b/i.test(fact);
+  return guide ? fact.replace(/\$\s?\d[\d,.]*\s*k?\b/gi, '(a guide price, not a car for sale)') : fact;
+}
+
+/**
+ * Adds each listing's own page to the answer line that gives its price, unless the line already links to a
+ * listing. When that page is not known, the line links to the results page it cites, if one is given.
+ */
+export function linkListings(answer: string, links: string[], cited: string[] = []): string {
+  const urls = links.map((l) => l.split(' -> ')[1]);
+  const fallback = (line: string) => {
+    const page = cited[Number(/\[(\d+)\](?!\()/.exec(line)?.[1]) - 1];
+    return page && /\$\s?\d/.test(line) && !/\]\(http/.test(line) ? `${line} [See it on this page](${page})` : line;
+  };
+  return answer
+    .split('\n')
+    .map((line) => {
+      const pages = urls.some((u) => line.includes(u)) ? [] : pagesAt(line, links);
+      if (pages.length === 1) return `${line} [View this listing](${pages[0]})`;
+      return pages.length && pages.length <= 3 ? `${line} Listings at this price: ${pages.map((u, i) => `[${i + 1}](${u})`).join(', ')}` : fallback(line);
+    })
+    .join('\n');
 }
 
 /** The names in a list the question compares: "these 4 companies: Stripe, Figma, Canva and Notion". At most 6. */
@@ -639,8 +954,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   o.progress('Planning searches');
   let queries: string[] = [];
   try {
+    const simple = topic.length < 90 && !/\b(compare|research|and|or|between|versus|vs)\b/i.test(topic);
+    const fast = o.settings.roles?.action;
     const plan = await askRoleJson<{ queries: string[] }>(
-      'planner',
+      simple && fast?.model && fast.baseUrl ? 'action' : 'planner',
       o.settings,
       [
         { role: 'system', content: 'Write 2 to 4 short, different web search queries that together answer the question. Today is ' + new Date().toDateString() + '.' },
@@ -665,7 +982,12 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
 
   o.progress(`Searching ${queries.length} queries in parallel`);
   o.log('action', `Searching: ${queries.map((q) => `"${q}"`).join(', ')}`);
-  const results = await Promise.all(queries.map((q) => webSearch(q, o.signal).catch(() => [] as SearchHit[])));
+  const results = await pool([...new Set(queries)], 4, async q => {
+    const hits = await webSearch(q, o.signal).catch(() => [] as SearchHit[]);
+    if (hits.length || o.signal.aborted) return hits;
+    const simpler = q.replace(/site:\S+|["']/g, '').trim();
+    return simpler && simpler !== q ? webSearch(simpler, o.signal).catch(() => [] as SearchHit[]) : [];
+  });
   if (o.signal.aborted) throw new Error('Aborted');
 
   // Interleave result lists and keep at most two pages per site, for source diversity.
@@ -710,6 +1032,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     }
     // A live search without a single price did not load (an error page, an empty shell).
     if (page && live && !/\$\s?\d/.test(page.text)) page = null;
+    remember(hit.url, !!page);
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
     else if (live) missedLive.push(hit.title.replace(/:\s*/, ' (').replace(/, cheapest first$/, '') + ')');
     return page ? ({ ...page, title: page.title || hit.title, about: live ? hit.about : undefined, priceFirst: live && hit.priceFirst } as ResearchSource) : null;
@@ -835,6 +1158,8 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       facts = s.worth
         ? [s.worth.fact]
         : facts.map((f) => (/\b(valuation|valued|funding)\b/i.test(f) && aged.some((n) => `${s.title} ${f}`.toLowerCase().includes(n)) ? f.replace(/\$\s?[\d.,]+\s*(?:[bmt]illion|trillion|[BMT])\b/gi, '(an older figure)') : f));
+      // With real cars on offer, a price guide's "from $22,700" is not one of them.
+      if (!s.cards?.length && sources.some((x) => x.cards?.length)) facts = facts.map((f) => withoutGuidePrice(`${s.title} ${s.url}`, f));
       if (s.cards?.length) facts = [...s.cards.map((b) => `Listing: ${b}`), ...facts].slice(0, 14);
       if (s.priceFirst) facts = [...listingBlocks(s.text).map((b, j) => `Listing ${j + 1} in the page's order: ${b}`), ...facts].slice(0, 14);
       if (facts.length) {
@@ -873,9 +1198,17 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   // and the postings found are listed by code with their own titles.
   let linked = body;
   let postings = '';
+  const listingUrls = used.flatMap((u) => (u.listingLinks ?? []).map((l) => l.split(' -> ')[1]));
+  if (!wantsLinks) {
+    // Listing links in the notes: only addresses copied exactly from a page survive.
+    const allowed = new Set([...used.map((u) => u.url), ...listingUrls]);
+    linked = linked
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (!allowed.has(u) ? t : /^https?:/.test(t) ? `[View this listing](${u})` : m))
+      .replace(/(?<![(<])https?:\/\/[^\s)\]]+/g, (u) => (allowed.has(u) ? u : ''));
+  }
   if (wantsLinks) {
     const found = used.flatMap((u) => (u.links ? postingLinks(u.links) : []));
-    const allowed = new Set([...used.map((u) => u.url), ...found.map((l) => l.split(' -> ')[1]), ...used.flatMap((u) => (u.links ?? '').split('\n').map((l) => l.split(' -> ')[1]).filter(Boolean))]);
+    const allowed = new Set([...used.map((u) => u.url), ...listingUrls, ...found.map((l) => l.split(' -> ')[1]), ...used.flatMap((u) => (u.links ?? '').split('\n').map((l) => l.split(' -> ')[1]).filter(Boolean))]);
     linked = linked
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, t: string, u: string) => (allowed.has(u) && !/^https?:\/\/[^/]+\/?$/.test(u) ? m : t))
       .replace(/(?<![(<])https?:\/\/[^\s)\]]+/g, (u) => (allowed.has(u) ? u : '(link not copied correctly)'));
@@ -908,7 +1241,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   }
   // The cheapest live listing is stated by code: the model has passed over it for a dearer one it liked better.
   let cheapest = '';
-  const listed = used.flatMap((u) => (u.cards ?? (u.priceFirst ? listingBlocks(u.text) : [])).map((b) => ({ b, site: u.title.split(':')[0] })));
+  const listed = used.flatMap((u) => (u.cards ?? (u.priceFirst ? listingBlocks(u.text) : [])).map((b) => ({ b, site: u.title.split(':')[0], link: listingLink(b, linksFor(topic, u.listingLinks)), source: u.url })));
   const priceOf = (t: string) => Number(/\$\s?([\d,]+)/.exec(t)?.[1]?.replace(/,/g, '') ?? NaN);
   const inState = stateOnly(topic);
   const local = inState ? listed.filter((x) => new RegExp(`,\\s*${STATE_ABBR[inState]}\\b`).test(x.b)) : listed;
@@ -916,10 +1249,15 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const low = local.reduce((a, c) => (priceOf(c.b) < priceOf(a.b) ? c : a));
     const first = priceOf(linked);
     if (!Number.isNaN(priceOf(low.b)) && (Number.isNaN(first) || priceOf(low.b) < first)) {
-      cheapest = `**Cheapest listing found (${/cargurus/i.test(low.site) ? 'CarGurus' : low.site.replace(/^.*\bCars\.com.*/, 'Cars.com')}):** ${low.b}.${/ship|deliver/i.test(topic) ? ' Shipping to you is not confirmed on the listing; ask the dealer.' : ''}\n\n`;
+      cheapest = `**Cheapest listing found (${/cargurus/i.test(low.site) ? 'CarGurus' : low.site.replace(/^.*\bCars\.com.*/, 'Cars.com')}):** ${low.b}. [${low.link ? 'View this listing' : 'Check source results'}](${low.link || low.source}).${/ship|deliver/i.test(topic) ? ' Shipping to you is not confirmed on the listing; ask the dealer.' : ''}\n\n`;
     }
   }
-  linked = cheapest + linked;
+  const flight = direct.find(d => d.title === 'Google Flights search');
+  if (flight) linked = flightResults(topic, linked, flight.url);
+  const isCar = !!carAsked(topic);
+  if (!flight && !isCar && !/\b(jobs?|internships?)\b/i.test(topic)) linked = await linkItems(topic, linked, used, results.flat(), o);
+  // Car listings are matched by price; anything else priced and still without a link points at the page it came from.
+  linked = cheapest + linkListings(linked, isCar ? used.flatMap((u) => linksFor(topic, u.listingLinks)) : [], isCar || direct.length || SHOPPING.test(topic) ? used.map((u) => u.url) : []);
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
   const missed = missedLive.length ? `**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load).${instead} This may not be the cheapest available.\n\n` : '';
   return { output: `${missed}${linked}${postings}\n\n## Sources\n\n${list}`, sources: used };

@@ -451,6 +451,91 @@ test('research: live listing pages for dated flights and cars for sale', () => {
   assert.deepEqual(research.priceLines('2024 Cadillac Escalade Luxury\n$55,430\n50,937 mi.\nBMW of Little Rock\nfoo $1\n'), ['2024 Cadillac Escalade Luxury $55,430', 'BMW of Little Rock foo $1']);
 });
 
+test('each car in an answer gets its own link, and Carvana cards are read', () => {
+  const { linkListings, carCards } = load('researchAgent.js');
+  const links = ['$22,590 -> https://www.carvana.com/vehicle/1', '$26,990 -> https://www.carvana.com/vehicle/2', '$27,990 -> https://www.carvana.com/vehicle/3', '$27,990 -> https://www.carvana.com/vehicle/4'];
+  assert.equal(
+    linkListings('1. The cheapest is $22,590 at Carvana. [1]\n2. [This one](https://www.carvana.com/vehicle/2) is $26,990\n3. $27,990\n4. No price', links),
+    '1. The cheapest is $22,590 at Carvana. [1] [View this listing](https://www.carvana.com/vehicle/1)\n2. [This one](https://www.carvana.com/vehicle/2) is $26,990\n3. $27,990 Listings at this price: [1](https://www.carvana.com/vehicle/3), [2](https://www.carvana.com/vehicle/4)\n4. No price'
+  );
+  const page = 'Price Drop2023 Ford F150 SuperCrew CabXLT 5 1/2 ft51k milesCurrent price:$30,590Original price:was $30,990Get it 2023 Ford F150 Regular CabXL 8 ft97k milesCurrent price:$22,590Get it 2022 Ford F150 Regular CabXL 8 ft27k milesCurrent price:$19,990';
+  assert.deepEqual(carCards('cheapest 2023 f150', page), ['$22,590, 97k mi, 2023 Ford F-150 Regular CabXL 8 ft', '$30,590, 51k mi, 2023 Ford F-150 SuperCrew CabXLT 5 1/2 ft']);
+  assert.deepEqual(carCards('cheapest 2024 Cadillac Escalade', '2024 Cadillac Escalade ESV Luxury40k milesCurrent price:$50,000'), []);
+});
+
+test('a car whose own page is unknown links to the results it came from', () => {
+  const { linkListings } = load('researchAgent.js');
+  const cited = ['https://a.example/results', 'https://b.example/results'];
+  assert.equal(linkListings('1. The cheapest is $24,485 on Autotrader [2].', [], cited), '1. The cheapest is $24,485 on Autotrader [2]. [See it on this page](https://b.example/results)');
+  assert.equal(linkListings('It is red [1].\nNo source, $24,485', [], cited), 'It is red [1].\nNo source, $24,485');
+});
+
+test('only the asked year and model is linked', () => {
+  const { linksFor } = load('researchAgent.js');
+  const links = ['$26,220 60,554 mi 2022 Toyota Tacoma -> https://www.cargurus.com/details/1', '$26,220 41,000 mi 2021 Toyota Tacoma -> https://www.cargurus.com/details/2', '$26,220 2022 Toyota Tundra -> https://www.cargurus.com/details/3', '$26,220 -> https://www.cargurus.com/details/4'];
+  assert.deepEqual(linksFor('cheapest 2022 tacoma', links), [links[0], links[3]]);
+  assert.deepEqual(linksFor('cheapest 2023 f150', ['$22,590 77k mi 2023 Ford F150 Regular Cab -> https://www.carvana.com/vehicle/1']).length, 1);
+  assert.deepEqual(linksFor('cheapest hotel', links), links);
+});
+
+test('any product, not only cars, gets its own link by name', () => {
+  const { sameItem, itemLink, linkNames } = load('researchAgent.js');
+  assert.ok(sameItem('Hamilton Beach 12 Cup Programmable Coffee Maker', 'Hamilton Beach 12 Cup Programmable Drip Coffee Maker, Black'));
+  // Another version, an accessory or another product is not the same item.
+  for (const [a, b] of [['AirPods Pro 3', 'Apple AirPods Pro 2'], ['AirPods Pro 3', 'Silicone Case for AirPods Pro 3'], ['RTX 4070 Super', 'RTX 4070 Ti Super'], ['RTX 4070 Super', 'RTX 4070'], ['Sony WH-1000XM5', 'Sony WH-1000XM4']]) assert.equal(sameItem(a, b), 0, `${a} / ${b}`);
+  const items = [
+    { name: 'ASUS Dual RTX 4070 Super 12GB', price: '$649.99', url: 'https://www.newegg.com/p/N1' },
+    { name: 'MSI Ventus RTX 4070 Super 12GB', price: '$589.99', url: 'https://www.newegg.com/p/N2' },
+    { name: 'The Drake Hotel', price: '$189', url: 'https://www.google.com/travel/hotels/entity/abc' },
+  ];
+  assert.equal(itemLink('MSI Ventus RTX 4070 Super', '$589.99', items), 'https://www.newegg.com/p/N2');
+  assert.equal(itemLink('RTX 4070 Super', '$589.99', items), 'https://www.newegg.com/p/N2');
+  assert.equal(itemLink('The Drake Hotel', '$189', items), 'https://www.google.com/travel/hotels/entity/abc');
+  assert.equal(itemLink('Palmer House', '$170', items), '');
+  const anker = [
+    { name: 'Anker Soundcore Space One', price: '$70', url: 'https://www.amazon.com/Anker-Space/dp/B0C6KKQ7ND?tag=review-20&x=1' },
+    { name: 'Anker Soundcore Space One', price: '$100', url: 'https://www.walmart.com/ip/123' },
+  ];
+  assert.equal(itemLink('Anker Soundcore Space One', undefined, anker, 'Anker Soundcore Space One: $100 from Walmart'), 'https://www.walmart.com/ip/123');
+  assert.equal(itemLink('Anker Soundcore Space One', '$70', anker, 'Anker Soundcore Space One: $70 at Amazon'), 'https://www.amazon.com/Anker-Space/dp/B0C6KKQ7ND');
+  assert.equal(
+    linkNames('1. The cheapest is **The Drake Hotel** for $189 [1].\n2. [Other](https://a.example/x) and The Drake Hotel', [{ name: 'the drake hotel', url: 'https://h.example/a(b)' }]),
+    '1. The cheapest is **[The Drake Hotel](https://h.example/a%28b%29)** for $189 [1].\n2. [Other](https://a.example/x) and The Drake Hotel'
+  );
+});
+
+test('a price guide is not a car for sale', () => {
+  const { withoutGuidePrice: w } = load('researchAgent.js');
+  assert.equal(w('2023 Ford F150 Price, Value, Ratings & Reviews | Kelley Blue Book', 'Regular Cab XL: $22,700 (used)'), 'Regular Cab XL: (a guide price, not a car for sale) (used)');
+  assert.equal(w('Used trucks', 'The average price is $41,200'), 'The average price is (a guide price, not a car for sale)');
+  assert.equal(w('Used 2023 Ford F150 for Sale', '2023 F-150 XLT, $27,890 at a dealer'), '2023 F-150 XLT, $27,890 at a dealer');
+});
+
+test('a car named without its make still goes to the live listings', () => {
+  const { directSources, backupListings } = load('researchAgent.js');
+  const url = (q) => directSources(q)[0]?.url ?? '';
+  for (const q of ['find me the cheapest 2023 f150', 'cheapest 2023 Ford F150 for sale', 'cheapest 2023 Ford F-150']) assert.match(url(q), /models\[\]=ford-f_150&year_min=2023/, q);
+  assert.equal(backupListings('find me the cheapest 2023 f150').length, 2);
+  assert.match(url('cheapest 2022 tacoma'), /toyota-tacoma/);
+  assert.match(url('cheapest 2024 escalade in the country'), /cadillac-escalade/);
+  assert.match(url('cheapest 2021 jeep grand cherokee'), /jeep-grand_cherokee/);
+  assert.match(url('cheapest 2022 crv'), /honda-cr_v/);
+  for (const q of ['cheapest 2023 macbook pro', 'best 2023 movies', 'how much does a 2023 f150 weigh']) assert.equal(url(q), '', q);
+});
+
+test('a listing gets its own page by its price, never a guess', () => {
+  const research = load('researchAgent.js');
+  const links = ['$31,500 -> https://www.cars.com/vehicledetail/1/', '$28,990 -> https://www.cars.com/vehicledetail/2/', '$27,100 -> https://www.cars.com/vehicledetail/3/', '$27,100 -> https://www.cars.com/vehicledetail/4/'];
+  assert.equal(research.listingLink('$28,990, 12,000 mi., Used 2023 Ford F-150 XLT', links), 'https://www.cars.com/vehicledetail/2/');
+  const twins = ['$26,990 92k mi -> https://www.carvana.com/vehicle/5', '$26,990 72,310 mi -> https://www.carvana.com/vehicle/6'];
+  assert.equal(research.listingLink('2023 Ford F-150 XLT, 72,000 miles, $26,990', twins), 'https://www.carvana.com/vehicle/6');
+  assert.equal(research.listingLink('$26,990 at Carvana', twins), '');
+  // Two cards at one price: no link rather than the wrong car's.
+  assert.equal(research.listingLink('$27,100, 9,000 mi.', links), '');
+  assert.equal(research.listingLink('$99,999', links), '');
+  assert.equal(research.listingLink('$28,990', undefined), '');
+});
+
 test('human checks are spotted on the page and on the button the agent would press', () => {
   const ctxMod = load('agentContext.js');
   for (const t of ['I am human', "Sorry, we just need to make sure you're not a robot", 'Verify you are human', 'Click the button below to continue shopping', 'Press & Hold', "I'm not a robot", 'Enter the characters you see below'])
@@ -790,6 +875,18 @@ test('research: Autotrader and CarGurus cards are taken apart, cheapest first, r
 test('research: a public company is found by its stock symbol', () => {
   assert.equal(research.tickerOf('TypePublicTraded asNYSE: FIGIndustrySoftware'), 'FIG');
   assert.equal(research.tickerOf('Type Private Industry Software'), null);
+});
+
+test('cart: a product of another size or count is not added', () => {
+  const { wrongSize } = load('browserLoop.js');
+  const ask = 'add the cheapest pack of AA batteries on amazon.com to my cart and check out';
+  assert.equal(wrongSize(ask, 'Tenergy 2/3AA 450mAh NiCd Flat Top Rechargeable Battery w/Tabs'), 'size AA');
+  assert.equal(wrongSize(ask, 'Amazon Basics AAA Alkaline Batteries, 36-Pack'), 'size AA');
+  assert.equal(wrongSize(ask, 'Duracell Coppertop AA Batteries, 4 Count'), null);
+  assert.equal(wrongSize('buy a 24 pack of AA batteries', 'Energizer AA Batteries (8 Count)'), 'a 24 pack');
+  assert.equal(wrongSize('buy a 24 pack of AA batteries', 'Energizer AA Batteries, 24-Count'), null);
+  assert.equal(wrongSize('add the blue mug to my cart', 'Blue Mug, 12 oz'), null);
+  assert.equal(wrongSize(ask, ''), null);
 });
 
 test('research: every company in a comparison gets its own search', () => {

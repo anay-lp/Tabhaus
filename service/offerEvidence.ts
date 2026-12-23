@@ -1,0 +1,87 @@
+export interface Offer {
+  name: string;
+  url: string;
+  price?: string;
+  size?: string;
+  availability?: string;
+  condition?: string;
+  currency?: string;
+  sku?: string;
+  city?: string;
+  state?: string;
+  beds?: string;
+  stars?: string;
+}
+
+export function webAddress(raw: string, base?: string): string {
+  try {
+    const u = new URL(raw, base);
+    if (u.protocol !== 'https:' || u.username || u.password || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname) ||
+        /\.(local|internal|localhost)$/i.test(u.hostname) || /[\s<>]/.test(raw)) return '';
+    return u.href;
+  } catch { return ''; }
+}
+
+// Keep one offer per variant. Never borrow a sibling's price, stock or size.
+export function offersFromJson(blocks: string[], base: string): Offer[] {
+  const out: Offer[] = [];
+  const str = (v: unknown) => typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, 200) : '';
+  const list = (x: unknown) => Array.isArray(x) ? x : x ? [x] : [];
+  let budget = 500;
+  function visit(x: any, depth: number) {
+    if (!x || typeof x !== 'object' || depth > 6 || --budget < 0 || out.length >= 80) return;
+    for (const child of [x['@graph'], x.hasVariant, x.itemListElement, x.item, x.mainEntity]) {
+      for (const v of list(child).slice(0, 80)) visit(v, depth + 1);
+    }
+    if (!/^(Product|Hotel|Apartment|Accommodation|SingleFamilyResidence|VacationRental|RealEstateListing)$/i.test(str(x['@type']))) return;
+    const name = str(x.name || x.address?.streetAddress);
+    for (const o of list(x.offers || {}).slice(0, 20)) {
+      if (!o || !name || out.length >= 80) continue;
+      const url = webAddress(str(o.url || x.url) || (depth === 0 ? base : ''), base);
+      if (!url || (!o.url && !x.url && depth > 0)) continue;
+      out.push({ name, url, price: str(o.price), currency: str(o.priceCurrency), sku: str(x.sku),
+        availability: str(o.availability).split('/').pop(), condition: str(o.itemCondition || x.itemCondition).split('/').pop(),
+        size: str(x.size?.name || x.size), city: str(x.address?.addressLocality), state: str(x.address?.addressRegion),
+        beds: str(x.numberOfBedrooms), stars: str(x.starRating?.ratingValue) });
+    }
+  }
+  for (const block of blocks.slice(0, 20)) {
+    if (block.length > 200000) continue;
+    try { for (const root of list(JSON.parse(block)).slice(0, 80)) visit(root, 0); } catch { /* malformed publisher data */ }
+  }
+  return out;
+}
+
+export const dollars = (s = '') => /^\$?\s*\d[\d,]*(?:\.\d{1,2})?$/.test(s.trim()) ? Number(s.replace(/[$,\s]/g, '')) : NaN;
+export function placeMatches(topic: string, offer: Offer): boolean {
+  if (!/\b(apartments?|rent(?:al)?s?|hotels?)\b/i.test(topic)) return true;
+  const city = /\b(?:in|near)\s+(?:downtown\s+)?([a-z]+(?:\s+[a-z]+){0,3}?)(?=,|[?.!]|\s+(?:for|right|with|under|on|at|from|today)\b|$)/i.exec(topic)?.[1];
+  if (!city) return true;
+  const words = (x: string) => ' ' + x.toLowerCase().replace(/[^a-z]+/g, ' ').trim() + ' ';
+  const path = words(new URL(offer.url).pathname);
+  const region = /,\s*([A-Z]{2})\b/.exec(topic)?.[1];
+  if (region && (offer.state ? words(offer.state) !== words(region) : !path.includes(words(region)))) return false;
+  if (offer.city && words(offer.city) !== words(city)) return false;
+  if (/\/homedetails\//i.test(offer.url) && !path.includes(words(city))) return false;
+  return !!offer.city || path.includes(words(city)) || words(offer.name).includes(words(city));
+}
+
+export function fitsOffer(topic: string, price: string | undefined, x: Offer): boolean {
+  if (!webAddress(x.url) || !placeMatches(topic, x)) return false;
+  if (x.availability && !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability)) return false;
+  if (x.currency && x.currency !== 'USD' && (price?.includes('$') || topic.includes('$'))) return false;
+  const value = dollars(x.price);
+  if (price && (!Number.isFinite(value) || dollars(price) !== value)) return false;
+  const limit = /\b(under|below|at most|up to)\s*\$?([\d,]+(?:\.\d+)?)/i.exec(topic);
+  if (limit && !(value < dollars(limit[2]) || (/at most|up to/i.test(limit[1]) && value === dollars(limit[2])))) return false;
+  const size = /\bsize\s+(\w+(?:\.\d+)?)/i.exec(topic)?.[1];
+  if (size && (x.size?.toLowerCase() !== size.toLowerCase() || !x.availability)) return false;
+  const pack = /\b(\d+)[ -]?(?:pack|count|ct)\b/i;
+  if (pack.test(topic) && pack.exec(topic)?.[1] !== pack.exec(x.name)?.[1]) return false;
+  if (/\bnew\b/i.test(topic) && !/\b(apartments?|rent|hotels?)\b/i.test(topic) && !/^(new|newcondition)$/i.test(x.condition || '') && !/\bnew\b/i.test(x.name)) return false;
+  if (!/\b(used|refurbished|renewed)\b/i.test(topic) && /used|refurbished|renewed/i.test(x.name + ' ' + x.condition)) return false;
+  const beds = /\b(\d+)[ -]?(?:bedroom|br)/i.exec(topic)?.[1];
+  if (beds && beds !== (x.beds || /\b(\d+)[ -]?(?:bedroom|br|bd)/i.exec(x.name)?.[1])) return false;
+  const stars = /\b(\d)[ -]?star/i.exec(topic)?.[1];
+  return !stars || Number(x.stars) >= Number(stars);
+}

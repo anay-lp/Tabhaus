@@ -902,6 +902,14 @@ export async function runBrowserLoop(ctx: AgentContext, maxSteps = 60): Promise<
           fail('this is a list of results: open the product\'s own page first, check it is exactly what was asked (type, size, count), then add it there');
           break;
         }
+        if (/\b(add to (cart|bag|basket)|buy now)\b/i.test(label)) {
+          const product = (await safeExecute<string>(wc, `((document.querySelector('#productTitle, [data-testid="product-title"], h1') || {}).innerText || '').trim().slice(0, 300)`, 1500).catch(() => '')) ?? '';
+          const missing = wrongSize(ctx.prompt, product);
+          if (missing) {
+            fail(`this product ("${product.slice(0, 80)}") is not ${missing}, which the user asked for: go back and open one that is`);
+            break;
+          }
+        }
         const isCommit = (await classifyTarget(wc, byId(el.id))).commit;
         const commit = `${label}${el.context ? ` (${el.context.slice(0, 80)})` : ''}`;
         if (isCommit && commits.filter((c) => c === commit).length >= 2) {
@@ -957,6 +965,23 @@ async function finalAnswer(ctx: AgentContext, summary: string, notes: string[], 
   } catch {
     return base;
   }
+}
+
+/**
+ * The size or count the request names that a product's title does not have: "AA batteries" against a
+ * "2/3AA" cell, "24 pack" against "8 Count". Null when the title fits, or the request names none.
+ */
+export function wrongSize(request: string, title: string): string | null {
+  if (!title) return null;
+  if (/\bbatter(y|ies)\b/i.test(request)) {
+    const size = /(?<![\w/])(AAAA|AAA|AA|9V|CR\d{4})(?![\w/])/i.exec(request)?.[1];
+    if (size && !new RegExp(`(?<![\\w/])${size}(?![\\w/])`, 'i').test(title)) return `size ${size.toUpperCase()}`;
+  }
+  const count = /\b(\d{1,4})[\s-]*(?:pack|pk|count|ct)\b|\bpack of (\d{1,4})\b/i;
+  const asked = count.exec(request);
+  const has = count.exec(title);
+  const n = asked && (asked[1] ?? asked[2]);
+  return n && has && (has[1] ?? has[2]) !== n ? `a ${n} pack` : null;
 }
 
 export function safeHttpUrl(raw: string): string | null {

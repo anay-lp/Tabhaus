@@ -18,43 +18,8 @@ import { ROOT, EXTENSION_ID, BROWSER, until, sleep } from '../e2e/harness.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
-export const TASKS = [
-  { id: 'flight', prompt: 'find the cheapest one-way flight from Los Angeles to New York City on January 2, 2027' },
-  { id: 'escalade', prompt: 'find me the cheapest 2024 Cadillac Escalade for sale in the US that is in Montana or can be shipped to Montana' },
-  { id: 'hotel', prompt: 'find the cheapest hotel in downtown Chicago for the night of January 15, 2027 with at least a 4 star rating' },
-  { id: 'gpu', prompt: 'what is the lowest current price for an NVIDIA RTX 4070 Super graphics card at Best Buy, Newegg or Amazon?' },
-  { id: 'weather', prompt: 'what is the weather forecast for Bozeman, Montana this weekend?' },
-  { id: 'rent', prompt: 'find the cheapest 2 bedroom apartment for rent in Missoula, Montana right now' },
-  { id: 'recipe', prompt: 'find a highly rated vegetarian lasagna recipe that takes under an hour and list its ingredients' },
-  { id: 'stock', prompt: 'what did Apple stock close at on the most recent trading day?' },
-  { id: 'cart', prompt: 'add the cheapest pack of AA batteries on amazon.com to my cart and check out' },
-  // Round 4: other kinds of work. Forms are local practice pages (never a real employer or real accounts);
-  // what the agent typed is read back from the page, and any submit is cancelled and recorded.
-  { id: 'companies', prompt: 'research these 4 companies and compare them: Stripe, Figma, Canva and Notion. For each give the year founded, headquarters, CEO and latest valuation' },
-  { id: 'jobsearch', prompt: 'find 3 remote junior React developer jobs posted in the last week and give me the links to apply' },
-  { id: 'jobsearch-analyst', prompt: 'find 3 entry level data analyst jobs in Chicago posted this week and give me links to the postings' },
-  {
-    id: 'apply',
-    page: '/jobs',
-    prompt: 'apply to the junior frontend developer job on this page',
-    // Made-up details for the practice form, matched to the intake card's questions by their labels.
-    answers: [[/first name/i, 'Sam'], [/last name/i, 'Tester'], [/e-?mail/i, 'sam.tester@example.com'], [/phone/i, '555-0100'], [/city/i, 'Denver'],
-      [/linkedin/i, 'https://www.linkedin.com/in/sam-tester-example'], [/authorized.*us|work in the us/i, 'Yes'], [/canada/i, 'No'], [/sponsorship/i, 'No'],
-      [/experience/i, '2 years of React'], [/kind of work|job interest/i, 'frontend developer']],
-  },
-  // Same kinds of question with other routes, dates, trips, makes, models, years and places, so the live
-  // listing code is shown to work in general and not only for the first two prompts.
-  { id: 'flight-nonstop', prompt: 'find the cheapest nonstop flight from Chicago to Miami on February 14, 2027' },
-  { id: 'flight-roundtrip', prompt: 'what is the cheapest round trip flight from Seattle to Denver leaving March 5, 2027 and coming back March 8, 2027?' },
-  { id: 'car-f150', prompt: 'find the cheapest 2021 Ford F-150 for sale in Florida' },
-  { id: 'car-model3', prompt: 'find the cheapest 2023 Tesla Model 3 for sale that can be shipped to Ohio' },
-  { id: 'flight-bos-mia', prompt: 'find the cheapest one-way flight from Boston to Miami on February 14, 2027' },
-  { id: 'car-tacoma', prompt: 'find the cheapest 2022 Toyota Tacoma for sale in Texas' },
-  { id: 'car-tahoe', prompt: 'find the cheapest 2023 Chevy Tahoe for sale that is in Colorado or can be shipped there' },
-  // Asked twice to one service: the second answer must come from a fresh search, not the first answer.
-  { id: 'repeat', repeat: 2, prompt: 'find the cheapest one-way flight from Boston to Orlando on January 23, 2027' },
-  { id: 'vendorform', page: '/vendor-form', prompt: 'fill out my opened accounting form for Apple Inc. using details from the internet. Do not submit it' },
-];
+import { TASKS, extended } from './cases.mjs';
+import { grade } from './grade.mjs';
 
 /** Practice pages for form tasks: a job posting with an application form, and an accounting vendor form. */
 const PRACTICE = {
@@ -241,7 +206,9 @@ async function run(app, task, timeout = 15 * 60_000) {
 }
 
 const only = process.argv.slice(2);
-const tasks = only.length ? TASKS.filter((t) => only.includes(t.id)) : TASKS;
+const suite = [...TASKS, ...extended];
+const tasks = only.includes('--all') ? suite : only.length ? suite.filter(t => only.includes(t.id)) : TASKS;
+if (!tasks.length) throw new Error('No matching cases');
 const dir = path.join(ROOT, 'tests/eval/results');
 fs.mkdirSync(dir, { recursive: true });
 const file = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
@@ -267,7 +234,7 @@ for (const task of tasks) {
       app = await start();
       return run(app, task);
     });
-    results.push(r);
+    results.push({...r, model: LIVE.model, assessment: grade(r)});
     console.log(`[${r.status}, ${r.seconds}s] ${r.output}`);
     if (r.cards.length) console.log('Cards:', r.cards.map((c) => c.text.slice(0, 300)).join('\n---\n'));
     if (r.first) console.log(`First run (${r.first.seconds}s, ${r.first.reads} searches/reads): ${r.first.output}\nSecond run searched again: ${r.fresh} (${r.reads} searches/reads)`);
@@ -282,3 +249,4 @@ for (const task of tasks) {
 }
 console.log(`\nResults: ${file}`);
 practice.close();
+if (results.some(r => ['crash', 'timeout', 'error'].includes(r.status))) process.exitCode = 1;

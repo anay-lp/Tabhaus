@@ -1,0 +1,42 @@
+name: Public CPU live evaluation
+on:
+  workflow_dispatch:
+  push:
+    branches: [eval/free-live]
+permissions:
+  contents: read
+concurrency:
+  group: tabhaus-live
+  cancel-in-progress: true
+jobs:
+  live:
+    if: github.event.repository.visibility == 'public' && github.repository == 'anay-lp/Tabhaus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      AB_MODEL: qwen3:4b
+      AB_BASE_URL: http://127.0.0.1:11434/v1
+      OLLAMA_NO_CLOUD: '1'
+      OLLAMA_HOST: 127.0.0.1:11434
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap xvfb
+      - run: npm ci && npm run typecheck && npm run build && npm run test:unit
+      - run: npx playwright install --with-deps chromium
+      - name: Start CPU model on this runner only
+        run: |
+          docker run -d --name inference -p 127.0.0.1:11434:11434 -e OLLAMA_NO_CLOUD=1 ollama/ollama
+          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:11434/
+          docker exec inference ollama pull "$AB_MODEL"
+      - name: Test public sites with disposable profiles
+        run: timeout 200m xvfb-run -a node tests/eval/realWorld.mjs
+      - if: always()
+        name: Grade completed cases
+        run: node tests/eval/grade.mjs tests/eval/results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
