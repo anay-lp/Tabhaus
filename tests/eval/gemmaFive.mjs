@@ -22,7 +22,7 @@ async function infer(body) {
     const r = await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),
       headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
       body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt+suffix}]}],
-        generationConfig:{temperature:body.temperature ?? 0.1,maxOutputTokens:body.max_tokens || 1024}})});
+        generationConfig:{thinkingConfig:{thinkingLevel:'minimal'},temperature:body.temperature ?? 0.1,maxOutputTokens:Math.max(512,body.max_tokens || 1024)}})});
     const data = await r.json();
     console.log('Gemma request',count,'HTTP',r.status,data.error?.status || data.candidates?.[0]?.finishReason || '');
     if ([429,503].includes(r.status) && attempt < 2) {
