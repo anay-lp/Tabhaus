@@ -37,11 +37,15 @@ jobs:
       - name: Start CPU model on this runner only
         run: |
           docker run -d --name inference -p 127.0.0.1:11434:11434 -e OLLAMA_NO_CLOUD=1 ollama/ollama
-          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:11434/
+          for attempt in {1..60}; do
+            if curl --max-time 3 -fsS http://127.0.0.1:11434/api/version; then break; fi
+            sleep 2
+          done
+          curl --max-time 5 -fsS http://127.0.0.1:11434/api/version || { docker logs inference; exit 1; }
           docker exec inference ollama pull "$AB_MODEL"
       - name: Test public sites with disposable profiles
         run: timeout 200m xvfb-run -a node tests/eval/realWorld.mjs --all
-      - if: always()
+      - if: always() && hashFiles('tests/eval/results/*.json') != ''
         name: Grade completed cases
         run: node tests/eval/grade.mjs tests/eval/results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
