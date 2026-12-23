@@ -4,7 +4,7 @@ import { HUMAN_CHECK, scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } fro
 import { safeHttpUrl } from './browserLoop';
 import { withIsolatedPage } from './headlessBrowser';
 
-import { type Offer, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
+import { type Offer, exactOffers, detailKind, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
 export type ItemLink = Offer;
 
 export interface ResearchSource {
@@ -384,13 +384,13 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
             }
             // A listing card's own page: its link, with the price shown on the card around it.
             const cardSeen = new Set();
-            const cardPrice = /\\$\\s?\\d{1,3}(,\\d{3})+(?!\\s*\\/\\s*mo)/;
+            const cardPrice = /\\$\\s?(?:\\d{1,3}(?:,\\d{3})+|\\d{4,7})(?!\\s*\\/\\s*mo)/;
             const isListing = /\\/(vehicledetail|vehicle|vdp|listing|listings|inventory|details)\\/[^?#]*\\d{4,}|\\/(19|20)\\d{2}\\/[\\w-]+\\/[\\w-]+\\/\\d{6,}|[?&#](listing|listingId|vin)=\\w{4,}/i;
             const cardLinks = Array.from(document.querySelectorAll('a[href]'))
               .filter((a) => isListing.test(a.href))
               .map((a) => {
                 // The car's number is in the path on most sites; what follows it there is only tracking.
-                const href = (/\\d{4,}/.test(a.pathname) ? a.origin + a.pathname : a.href.replace(/#(?!listing=).*$/, '')).slice(0, 300);
+                const href = (/[?&#](listing|listingId|vin)=/i.test(a.href) ? a.href : /\\d{4,}/.test(a.pathname) ? a.origin + a.pathname : a.href.replace(/#(?!listing=).*$/, '')).slice(0, 300);
                 if (cardSeen.has(href)) return '';
                 let c = a;
                 for (let k = 0; k < 8 && c.parentElement && !cardPrice.test(c.innerText || ''); k++) c = c.parentElement;
@@ -579,7 +579,7 @@ function candidate(x: Offer, line: string, topic = '') {
   for (const sellers of [shopsIn(line), shopsIn(topic)]) {
     if (sellers.length && (!shop || !sellers.includes(shop))) return false;
   }
-  return PRODUCT_URL.test(u.pathname + u.search) && !/\/(reviews?|search|category|compare)\//i.test(u.pathname);
+  return (!!detailKind(x.url) || PRODUCT_URL.test(u.pathname + u.search)) && !/\/(reviews?|search|category|compare)\//i.test(u.pathname);
 }
 
 // Session-only host signals. Never store queries, prices, or full URLs.
@@ -949,6 +949,104 @@ async function companyPages(name: string, wantsValue: boolean, signal: AbortSign
   return out;
 }
 
+// Search for detail pages before asking the model to summarize comparison sites.
+export function listingPlan(q: string) {
+  if (!/\b(cheapest|lowest|best price|least expensive)\b/i.test(q) ||
+      /\b(compare|versus|and|or|near|within|ship|shipping|delivered|only|except|excluding|below|over|under|around|used|refurbished|black|white|blue|red|case|accessories|tips|replacement|kids|women|nike|adidas|asics|brooks|hoka|saucony)\b/i.test(q)) return null;
+  const car = carAsked(q);
+  if (car && !/\b(in|near|ship|deliver|within|under|over|miles)\b/i.test(q))
+    return {kind:'car', query:[car.year,car.label,car.name,'for sale'].join(' '), sites:['autotrader.com/cars-for-sale/vehicle','carvana.com/vehicle']};
+  const place = /\b(?:in|near)\s+([a-z ]+),\s*([a-z ]+?)(?:\s+right now|[.?!]|$)/i.exec(q);
+  const bedrooms = /\b(\d+)[ -]bedroom/i.exec(q);
+  if (place && bedrooms && /\brent\b/i.test(q))
+    return {kind:'rent',query:place[1]+' '+(STATE_ABBR[place[2].toLowerCase()] || place[2])+' '+bedrooms[1]+' bedroom apartment for rent',sites:['apartments.com','zillow.com/homedetails']};
+  if (/\bairpods pro\b/i.test(q) && LISTINGS.test(q)) return {kind:'product',query:'Apple AirPods Pro new in stock',sites:['bestbuy.com/product','walmart.com/ip']};
+  if (/\brunning shoes\b/i.test(q) && /\bsize\s+\d/i.test(q)) return {kind:'product',query:q.replace(/from a good brand/i,''),sites:['zappos.com/p','nike.com/t']};
+  return null;
+}
+
+export function checkedVehicle(topic:string, p:ResearchSource): Offer[] {
+  const car = carAsked(topic);
+  if (!car || detailKind(p.url)!=='car' || /sold|no longer available|removed|not found/i.test(p.title+' '+p.text.slice(0,600))) return [];
+  const norm = (s:string) => s.toLowerCase().replace(/[^a-z0-9]/g,'');
+  const matches = (s:string) => norm(s).includes(norm(car.year+car.label+car.name));
+  if (!matches(p.title)) return [];
+  const own=(p.offers||[]).filter(x=>matches(x.name) && x.currency==='USD' && dollars(x.price)>1000 &&
+    x.url.split('?')[0]===p.url.split('?')[0] && (!x.availability || x.availability==='InStock'));
+  if (p.offers?.length) return new Set(own.map(x=>x.price)).size===1 ? own.slice(0,1) : [];
+  const prices = [...new Set(p.text.slice(0,1500).match(/\$\d{1,3}(?:,\d{3})+(?!\s*\/mo)/g))];
+  return prices.length===1 && matches(p.text.slice(0,1500)) ? [{name:p.title,url:p.url,price:prices[0]}] : [];
+}
+
+export function rentalFromPage(p:ResearchSource):Offer[] {
+  if (detailKind(p.url)!=='rent') return [];
+  const text = p.text.slice(0,1800);
+  if (/no longer available|off market|not available|for sale|waitlist|unavailable/i.test(text)) return [];
+  const where = /(?:,\s*|^|\n)([A-Za-z ]+),\s*([A-Z]{2})\s+\d{5}\b/.exec(text);
+  const beds = new Set([...text.matchAll(/\b(\d+)\s*(?:bedrooms?|beds?|br|bd)\b/gi)].map(m=>m[1]));
+  const rents = new Set([...text.matchAll(/\$([\d,]+)\s*(?:\/\s*(?:mo|month)|per month|monthly)\b/gi)].map(m=>m[1]));
+  if (!where || beds.size!==1 || rents.size!==1 || /\$[\d,]+\s*[-–+]|[0-9]\s*[-–]\s*\d+\s*bed/i.test(text)) return [];
+  const street = /\b\d{1,6} [a-z0-9 .'-]+ (?:st|street|ave|avenue|dr|drive|rd|road|ln|lane|way|blvd|court|ct)\b/i.exec(text);
+  if (!street || !p.title.includes(street[0].split(' ')[0])) return [];
+  return [{url:p.url,name:street[0],city:where[1].trim(),state:where[2],beds:[...beds][0],price:[...rents][0],currency:'USD',rental:true}];
+}
+
+async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchHit[], o:ResearchOptions) {
+  const plan = listingPlan(topic);
+  if (!plan || o.signal.aborted) return [];
+  const urls = new Set<string>();
+  const add = (u:string, label:string) => {
+    if (detailKind(u)!==plan.kind || !webAddress(u) || pages.some(p=>p.url===u)) return;
+    if (plan.kind==='product' && !(/airpods/i.test(topic) ? /airpods.+pro/i : /running|sneaker/i).test(label+' '+u)) return;
+    if (plan.kind==='car' && !/vehicle|vehicledetail|vdp/.test(u)) return;
+    urls.add(u);
+  };
+  for (const p of pages) {
+    for (const l of linksFor(topic,p.listingLinks)) add(l.split(' -> ')[1] || '',l);
+    for (const x of [...(p.offers||[]),...(p.items||[])]) add(x.url,x.name);
+  }
+  for (const h of hits) add(h.url,h.title);
+  const checked: Offer[] = [];
+  const evaluate = (p:ResearchSource) => {
+    if (!webAddress(p.url) || detailKind(p.url)!==plan.kind || isBlockedPage(p)) return;
+    if (plan.kind==='car') checked.push(...checkedVehicle(topic,p));
+    else for (const x of exactOffers(topic,p.url,p.offers?.length ? p.offers : rentalFromPage(p))) {
+      if (candidate(x,'',topic)) checked.push(x);
+    }
+  };
+  pages.forEach(evaluate);
+  const opened = new Set<string>();
+  const scan = async () => {
+    const batch = [...urls].filter(u=>!opened.has(u)).slice(0,5);
+    await pool(batch,3,async u=>{
+      if (o.signal.aborted) return;
+      opened.add(u);
+      const page = await readPageIsolated(u,o.signal).catch(()=>null);
+      if (page) evaluate(page);
+    });
+  };
+  await scan();
+  if (!checked.length && !o.signal.aborted) {
+    const results = await pool(plan.sites,2,site=>webSearch(plan.query+' price listing site:'+site,o.signal).catch(()=>[]));
+    urls.clear();
+    for (const h of results.flat()) add(h.url,h.title);
+    await scan();
+  }
+  if (o.signal.aborted) throw Error('Aborted');
+  o.log('action','Detail pages opened: '+opened.size+', matching offers: '+checked.length);
+  return [...new Map(checked.map(x=>[x.url,x])).values()].sort((a,b)=>dollars(a.price)-dollars(b.price));
+}
+
+export function offerAnswer(topic:string, offers:Offer[]) {
+  const rows = offers.slice(0,3).map(x=>{
+    const name = x.name.replace(/[\r\n[\]<>*]/g,' ').trim();
+    const url = x.url.replace(/\(/g,'%28').replace(/\)/g,'%29');
+    const details = [x.beds && x.beds+' bedrooms', x.city, x.state, x.size && 'size '+x.size, x.availability && 'in stock'].filter(Boolean).join(', ');
+    return '- ['+name+']('+url+') at '+new URL(url).hostname+' for $'+dollars(x.price).toLocaleString('en-US')+(x.rental?'/month':'')+(details?' ('+details+')':'');
+  });
+  return '**Lowest prices I could verify**\n\n'+rows.join('\n');
+}
+
 export async function runResearch(goal: string, o: ResearchOptions): Promise<{ output: string; sources: ResearchSource[] }> {
   const topic = stripQuestion(goal) || goal;
   o.progress('Planning searches');
@@ -982,6 +1080,8 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
 
   o.progress(`Searching ${queries.length} queries in parallel`);
   o.log('action', `Searching: ${queries.map((q) => `"${q}"`).join(', ')}`);
+  const plan = listingPlan(topic);
+  if (plan && !each.length) queries = [queries[0], ...plan.sites.map(site=>'site:'+site+' '+plan.query), ...queries.slice(1)].slice(0,5);
   const results = await pool([...new Set(queries)], 4, async q => {
     const hits = await webSearch(q, o.signal).catch(() => [] as SearchHit[]);
     if (hits.length || o.signal.aborted) return hits;
@@ -1111,6 +1211,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
         if (checkPostings(topic, [page])[0].fits) fits++;
       }
     }
+  }
+  const matches = await discoverOffers(topic,readable,results.flat(),o);
+  if (matches.length && !/\b(compare|versus|and|or|near|within|shipping|delivered|only|except|excluding)\b/i.test(topic)) {
+    return {output:offerAnswer(topic,matches), sources:matches.slice(0,3).map(x=>({url:x.url,title:x.name,text:x.price || ''}))};
   }
   const relevant = readable.filter((p) => onTopic(topic, p) || !!p.about || / \(posting\)$/.test(p.title));
   // Every compared name keeps a page among the sources, even past the usual count.
@@ -1258,6 +1362,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   if (!flight && !isCar && !/\b(jobs?|internships?)\b/i.test(topic)) linked = await linkItems(topic, linked, used, results.flat(), o);
   // Car listings are matched by price; anything else priced and still without a link points at the page it came from.
   linked = cheapest + linkListings(linked, isCar ? used.flatMap((u) => linksFor(topic, u.listingLinks)) : [], isCar || direct.length || SHOPPING.test(topic) ? used.map((u) => u.url) : []);
+  if (listingPlan(topic)) {
+    linked = linked.replaceAll('[See it on this page]', '[Source, not a verified listing]');
+    if (isCar && !linked.includes('[View this listing]')) linked = '**Individual vehicle listings could not be verified.**\\n\\n'+linked;
+  }
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
   const missed = missedLive.length ? `**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load).${instead} This may not be the cheapest available.\n\n` : '';
   return { output: `${missed}${linked}${postings}\n\n## Sources\n\n${list}`, sources: used };

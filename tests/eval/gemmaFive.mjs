@@ -14,7 +14,7 @@ async function infer(body) {
   const prompt = body.messages.map(m => m.role + ': ' + (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n\n');
   const schema = body.response_format?.json_schema?.schema;
   const suffix = schema ? '\nReturn only JSON matching this schema: ' + JSON.stringify(schema) : '';
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     if (blocked || ++count > 120) throw Error('Diagnostic request limit reached');
     const at = Math.max(next,Date.now());
     next = at + 4500;
@@ -25,9 +25,9 @@ async function infer(body) {
         generationConfig:{thinkingConfig:{thinkingLevel:'minimal'},temperature:body.temperature ?? 0.1,maxOutputTokens:Math.max(512,body.max_tokens || 1024)}})});
     const data = await r.json();
     console.log('Gemma request',count,'HTTP',r.status,data.error?.status || data.candidates?.[0]?.finishReason || '');
-    if ([429,503].includes(r.status) && attempt < 2) {
+    if ((r.status===503 && attempt<4) || (r.status===429 && attempt<2)) {
       const retry = data.error?.details?.find(x=>x.retryDelay)?.retryDelay;
-      await sleep(1000*Math.min(65,Math.max(parseFloat(retry)||0,Number(r.headers.get('retry-after'))||0,15*(attempt+1))));
+      await sleep(1000*Math.min(65,Math.max(parseFloat(retry)||0,Number(r.headers.get('retry-after'))||0,r.status===503 ? 4*(attempt+1) : 15*(attempt+1))));
       continue;
     }
     if ([401,403,429].includes(r.status)) blocked=true;

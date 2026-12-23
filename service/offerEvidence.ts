@@ -10,6 +10,7 @@ export interface Offer {
   city?: string;
   state?: string;
   beds?: string;
+  rental?: boolean;
   stars?: string;
 }
 
@@ -28,21 +29,25 @@ export function offersFromJson(blocks: string[], base: string): Offer[] {
   const str = (v: unknown) => typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, 200) : '';
   const list = (x: unknown) => Array.isArray(x) ? x : x ? [x] : [];
   let budget = 500;
-  function visit(x: any, depth: number) {
+  function visit(x: any, depth: number, parent?: any) {
     if (!x || typeof x !== 'object' || depth > 6 || --budget < 0 || out.length >= 80) return;
     for (const child of [x['@graph'], x.hasVariant, x.itemListElement, x.item, x.mainEntity]) {
-      for (const v of list(child).slice(0, 80)) visit(v, depth + 1);
+      for (const v of list(child).slice(0, 80)) visit(v, depth + 1, child === x.hasVariant ? x : undefined);
     }
-    if (!/^(Product|Hotel|Apartment|Accommodation|SingleFamilyResidence|VacationRental|RealEstateListing)$/i.test(str(x['@type']))) return;
-    const name = str(x.name || x.address?.streetAddress);
+    if (!/^(Product|Car|Vehicle|Hotel|Apartment|Accommodation|SingleFamilyResidence|VacationRental|RealEstateListing)$/i.test(str(x['@type']))) return;
+    const name = str(x.name || x.address?.streetAddress || parent?.name);
     for (const o of list(x.offers || {}).slice(0, 20)) {
       if (!o || !name || out.length >= 80) continue;
-      const url = webAddress(str(o.url || x.url) || (depth === 0 ? base : ''), base);
-      if (!url || (!o.url && !x.url && depth > 0)) continue;
-      out.push({ name, url, price: str(o.price), currency: str(o.priceCurrency), sku: str(x.sku),
+      const target = str(o.url || x.url || parent?.url);
+      if (!target && (depth > 0 || !detailKind(base))) continue;
+      const url = webAddress(target || base, base);
+      if (!url) continue;
+      const spec = list(o.priceSpecification).find(v=>v?.price != null);
+      const rental = /LeaseOut|Rent/i.test(str(o.businessFunction)) || /month|MON\b/i.test(str(spec?.unitText || spec?.unitCode));
+      out.push({ name, url, rental, price: str(o.price ?? spec?.price), currency: str(o.priceCurrency || spec?.priceCurrency), sku: str(x.sku),
         availability: str(o.availability).split('/').pop(), condition: str(o.itemCondition || x.itemCondition).split('/').pop(),
         size: str(x.size?.name || x.size), city: str(x.address?.addressLocality), state: str(x.address?.addressRegion),
-        beds: str(x.numberOfBedrooms), stars: str(x.starRating?.ratingValue) });
+        beds: str(x.numberOfBedrooms?.value ?? x.numberOfBedrooms), stars: str(x.starRating?.ratingValue) });
     }
   }
   for (const block of blocks.slice(0, 20)) {
@@ -84,4 +89,37 @@ export function fitsOffer(topic: string, price: string | undefined, x: Offer): b
   if (beds && beds !== (x.beds || /\b(\d+)[ -]?(?:bedroom|br|bd)/i.exec(x.name)?.[1])) return false;
   const stars = /\b(\d)[ -]?star/i.exec(topic)?.[1];
   return !stars || Number(x.stars) >= Number(stars);
+}
+
+// Detail-page paths only. A search page or an affiliate redirect is not a listing.
+export function detailKind(raw: string) {
+  if (!webAddress(raw)) return '';
+  const {pathname:p,hostname:h} = new URL(raw);
+  if (/\/(search|reviews?|guides?|category|compare|deals)(\/|$)/i.test(p)) return '';
+  if (/\/(vehicledetail|vehicle|vdp|cars-for-sale\/(?:vehicle|all-cars\/vehicle))\/[\w-]{5,}/i.test(p)) return 'car';
+  if (/\/homedetails\/[^/]+\/\d+_zpid|\/apa\/d\/.+\/\d+\.html|\/apartments\/.+\/[\w-]{5,}/i.test(p) ||
+      (/(^|\.)apartments\.com$/.test(h) && /^\/[^/]+\/[a-z0-9]{6,}\/?$/i.test(p))) return 'rent';
+  if (/\/(dp|ip|p|t|pd|product|products|sku|itm|gp\/product)\/[^/]+|\/site\/.+\/\d+\.p|\/prd\/.+|\/product-detail\/.+/i.test(p)) return 'product';
+  return '';
+}
+
+export function exactOffers(topic: string, url: string, offers: Offer[]): Offer[] {
+  const kind = detailKind(url);
+  if (!kind) return [];
+  const path = (s:string) => new URL(s).origin + new URL(s).pathname.replace(/\/$/, '');
+  const own = offers.filter(x => webAddress(x.url) && path(x.url) === path(url));
+  const valid = own.filter(x => {
+    if (!(dollars(x.price) > 0) || x.currency !== 'USD' || !fitsOffer(topic, x.price, x)) return false;
+    if (kind === 'rent') return !!x.city && !!x.beds && /\brent(?:al)?\b/i.test(topic) && !!x.rental;
+    if (kind !== 'product' || !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability || '')) return false;
+    if (/\bairpods pro\b/i.test(topic)) {
+      if (!/\bairpods pro\b/i.test(x.name) || /replacement|ear tips|covers?|protective|case only|case for|skin|single earbud|renewed|refurbished|left only|right only/i.test(x.name)) return false;
+      const gen = /airpods pro\s+(\d+)/i.exec(topic)?.[1];
+      return (!gen || gen === /airpods pro\s+(\d+)/i.exec(x.name)?.[1]) && /^(New|NewCondition)$/i.test(x.condition || '');
+    }
+    return /\brunning shoes\b/i.test(topic) && /\brunning\b/i.test(x.name) && /\bshoes?\b/i.test(x.name)
+      && (!/\bmen'?s\b/i.test(topic) || /\bmen'?s\b/i.test(x.name)) && !/kids|youth|women'?s/i.test(x.name);
+  });
+  // A shared URL with different prices or stock cannot identify a particular size.
+  return valid.filter(x => !own.some(y=>y.url===x.url && (!valid.includes(y) || y.price!==x.price || y.size!==x.size || y.name!==x.name)));
 }

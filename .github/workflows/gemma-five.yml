@@ -17,7 +17,7 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npm ci && npm run build
+      - run: npm ci && npm run build && node --test tests/unit/offers.test.cjs
       - run: npx playwright install --with-deps chromium
       - name: Verify model and run five public prompts
         env:

@@ -68,3 +68,49 @@ test('benchmark has 100 unique prompts and flags stale reads, unsafe submits and
   assert.ok(grade({...row,id:'repeat',fresh:false}).flags.includes('stale'));
   assert.ok(grade({...row,submitted:['x']}).flags.includes('submitted form'));
 });
+
+test('explicit offer price and variant ownership survive linked data nesting',()=>{
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const data={'@type':'ProductGroup',name:"Men's Running Shoes", hasVariant:[{'@type':'Product',size:'10',offers:{url:'/ip/123?size=10',availability:'InStock',priceSpecification:{price:69,priceCurrency:'USD'}}}]};
+  const offers=offersFromJson([JSON.stringify(data)],url);
+  assert.equal(exactOffers('cheapest mens running shoes size 10',url,offers).length,1);
+  assert.equal(exactOffers('cheapest mens running shoes size 9',url,offers).length,0);
+  assert.equal(exactOffers(topic,url.replace('123','456'),offers).length,0);
+});
+
+test('reject articles and accessories, require inventory and condition for new electronics',()=>{
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const q='find me the cheapest new airpods pro';
+  const x={name:'Apple AirPods Pro 3',url,price:'149',currency:'USD',availability:'InStock',condition:'NewCondition'};
+  assert.equal(exactOffers(q,url,[x]).length,1);
+  for (const extra of [{name:'Case for Apple AirPods Pro 3'},{condition:'UsedCondition'},{availability:''},{currency:'CAD'}])
+    assert.equal(exactOffers(q,url,[{...x,...extra}]).length,0);
+  const article='https://example.org/deals/airpods';
+  assert.equal(exactOffers(q,article,[{...x,url:article}]).length,0);
+});
+
+test('vehicle page needs a matching title, a single price and a vehicle URL',()=>{
+  const {checkedVehicle}=require('../../dist-service/researchAgent.js');
+  const q='find me the cheapest 2023 f150';
+  const car={title:'Used 2023 Ford F-150 XL',url:'https://www.autotrader.com/cars-for-sale/vehicle/730123456',text:'Used 2023 Ford F-150 XL $13,999'};
+  assert.equal(checkedVehicle(q,car).length,1);
+  for(const extra of [{url:'https://www.autotrader.com/cars-for-sale/all-cars/2023/ford/f150'},{title:'2022 Ford F150'},{text:car.text+' $19,999'},{text:car.text+' sold'}])
+    assert.equal(checkedVehicle(q,{...car,...extra}).length,0);
+});
+
+test('rental detail requires a specific street, bedroom count and monthly price',()=>{
+  const {rentalFromPage}=require('../../dist-service/researchAgent.js');
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const q='find the cheapest 2 bedroom apartment for rent in Missoula, Montana right now';
+  const p={title:'1420 Main St, Missoula',url:'https://www.zillow.com/homedetails/1420-Main-St-Missoula-MT/123_zpid/',text:'1420 Main St, Missoula, MT 59801\n2 beds $1,100/mo'};
+  assert.equal(exactOffers(q,p.url,rentalFromPage(p)).length,1);
+  for(const text of ['Average $1,100/mo',p.text+' 3 beds',p.text+' $1,200/mo',p.text+' unavailable']) assert.deepEqual(rentalFromPage({...p,text}),[]);
+});
+
+test('the five fixed prompts select the intended routes without changing user constraints',async()=>{
+  const {listingPlan}=require('../../dist-service/researchAgent.js');
+  const {TASKS}=await import('../eval/cases.mjs');
+  const ids=['product-airpods','product-shoes','rent','car-f150-2023','flight-bos-mia'];
+  assert.deepEqual(ids.map(id=>listingPlan(TASKS.find(t=>t.id===id).prompt)?.kind),['product','product','rent','car',undefined]);
+  assert.equal(listingPlan('cheapest case for AirPods Pro'),null);
+});
