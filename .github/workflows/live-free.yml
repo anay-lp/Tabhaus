@@ -11,9 +11,14 @@ concurrency:
 jobs:
   live:
     if: github.event.repository.visibility == 'public' && github.repository == 'anay-lp/Tabhaus'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
+      AB_SHARD: ${{ matrix.shard }}
       AB_MODEL: qwen3:4b
       AB_BASE_URL: http://127.0.0.1:11434/v1
       OLLAMA_NO_CLOUD: '1'
@@ -35,7 +40,7 @@ jobs:
           curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:11434/
           docker exec inference ollama pull "$AB_MODEL"
       - name: Test public sites with disposable profiles
-        run: timeout 200m xvfb-run -a node tests/eval/realWorld.mjs
+        run: timeout 200m xvfb-run -a node tests/eval/realWorld.mjs --all
       - if: always()
         name: Grade completed cases
         run: node tests/eval/grade.mjs tests/eval/results/*.json | tee -a "$GITHUB_STEP_SUMMARY"

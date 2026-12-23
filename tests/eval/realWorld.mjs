@@ -207,7 +207,9 @@ async function run(app, task, timeout = 15 * 60_000) {
 
 const only = process.argv.slice(2);
 const suite = [...TASKS, ...extended];
-const tasks = only.includes('--all') ? suite : only.length ? suite.filter(t => only.includes(t.id)) : TASKS;
+const selected = only.includes('--all') ? suite : only.length ? suite.filter(t => only.includes(t.id)) : TASKS;
+const shard = process.env.AB_SHARD;
+const tasks = shard === undefined ? selected : selected.filter((_,i) => i % 4 === Number(shard));
 if (!tasks.length) throw new Error('No matching cases');
 const dir = path.join(ROOT, 'tests/eval/results');
 fs.mkdirSync(dir, { recursive: true });
