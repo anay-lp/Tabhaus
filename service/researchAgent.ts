@@ -1028,8 +1028,10 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   await scan();
   if (!checked.length && !o.signal.aborted) {
     const results = await pool(plan.sites,2,site=>webSearch(plan.query+' price listing site:'+site,o.signal).catch(()=>[]));
+    const remaining = [...urls];
     urls.clear();
     for (const h of results.flat()) add(h.url,h.title);
+    for (const url of remaining) urls.add(url);
     await scan();
   }
   if (o.signal.aborted) throw Error('Aborted');
@@ -1364,7 +1366,12 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   linked = cheapest + linkListings(linked, isCar ? used.flatMap((u) => linksFor(topic, u.listingLinks)) : [], isCar || direct.length || SHOPPING.test(topic) ? used.map((u) => u.url) : []);
   if (listingPlan(topic)) {
     linked = linked.replaceAll('[See it on this page]', '[Source, not a verified listing]');
-    if (isCar && !linked.includes('[View this listing]')) linked = '**Individual vehicle listings could not be verified.**\\n\\n'+linked;
+    if (isCar && !matches.length) {
+      linked = '**Individual vehicle listings could not be verified.**\n\n' + linked
+        .replaceAll('[View this listing]', '[Check vehicle details]')
+        .replaceAll('Cheapest listing found', 'Unverified price')
+        .replaceAll('Listings at this price', 'Possible matches');
+    }
   }
   // Said in code, not left to the model: without the live listing, "cheapest" is only the cheapest found elsewhere.
   const missed = missedLive.length ? `**Note:** ${missedLive.join(' and ')} could not be read this time (the site blocked the request or did not load).${instead} This may not be the cheapest available.\n\n` : '';

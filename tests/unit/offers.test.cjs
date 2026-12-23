@@ -83,7 +83,7 @@ test('reject articles and accessories, require inventory and condition for new e
   const q='find me the cheapest new airpods pro';
   const x={name:'Apple AirPods Pro 3',url,price:'149',currency:'USD',availability:'InStock',condition:'NewCondition'};
   assert.equal(exactOffers(q,url,[x]).length,1);
-  for (const extra of [{name:'Case for Apple AirPods Pro 3'},{condition:'UsedCondition'},{availability:''},{currency:'CAD'}])
+  for (const extra of [{name:'Bundle - Apple AirPods Pro 3 + Black Accessory Kit'},{name:'Case for Apple AirPods Pro 3'},{condition:'UsedCondition'},{availability:''},{currency:'CAD'}])
     assert.equal(exactOffers(q,url,[{...x,...extra}]).length,0);
   const article='https://example.org/deals/airpods';
   assert.equal(exactOffers(q,article,[{...x,url:article}]).length,0);

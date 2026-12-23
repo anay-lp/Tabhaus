@@ -114,6 +114,7 @@ export function exactOffers(topic: string, url: string, offers: Offer[]): Offer[
     if (kind !== 'product' || !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability || '')) return false;
     if (/\bairpods pro\b/i.test(topic)) {
       if (!/\bairpods pro\b/i.test(x.name) || /replacement|ear tips|covers?|protective|case only|case for|skin|single earbud|renewed|refurbished|left only|right only/i.test(x.name)) return false;
+      if (!/\bbundle\b/i.test(topic) && /\bbundle\b|accessory kit/i.test(x.name)) return false;
       const gen = /airpods pro\s+(\d+)/i.exec(topic)?.[1];
       return (!gen || gen === /airpods pro\s+(\d+)/i.exec(x.name)?.[1]) && /^(New|NewCondition)$/i.test(x.condition || '');
     }
