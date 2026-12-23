@@ -1,0 +1,56 @@
+// Only the parent process has access to the Google credential.
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+const key = process.env.GEMINI_API_KEY?.trim();
+delete process.env.GEMINI_API_KEY;
+if (!key) throw Error('Missing GEMINI_API_KEY');
+const model = 'gemma-4-26b-a4b-it';
+const token = randomUUID();
+const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent';
+let next = 0, count = 0, blocked = false;
+async function infer(body) {
+  const prompt = body.messages.map(m => m.role + ': ' + (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n\n');
+  const schema = body.response_format?.json_schema?.schema;
+  const suffix = schema ? '\nReturn only JSON matching this schema: ' + JSON.stringify(schema) : '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (blocked || ++count > 120) throw Error('Diagnostic request limit reached');
+    const at = Math.max(next,Date.now());
+    next = at + 4500;
+    await sleep(at - Date.now());
+    const r = await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),
+      headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
+      body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt+suffix}]}],
+        generationConfig:{temperature:body.temperature ?? 0.1,maxOutputTokens:body.max_tokens || 1024}})});
+    const data = await r.json();
+    console.log('Gemma request',count,'HTTP',r.status,data.error?.status || data.candidates?.[0]?.finishReason || '');
+    if ([429,503].includes(r.status) && attempt < 2) {
+      const retry = data.error?.details?.find(x=>x.retryDelay)?.retryDelay;
+      await sleep(1000*Math.min(65,Math.max(parseFloat(retry)||0,Number(r.headers.get('retry-after'))||0,15*(attempt+1))));
+      continue;
+    }
+    if ([401,403,429].includes(r.status)) blocked=true;
+    if (!r.ok) throw Error('Gemma HTTP '+r.status+' '+(data.error?.status || ''));
+    const content=data.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join('');
+    if (!content) throw Error('Empty Gemma reply');
+    return content;
+  }
+}
+await infer({messages:[{role:'user',content:'Reply OK'}],max_tokens:64});
+const server=http.createServer(async(req,res)=>{
+  if (req.method!=='POST' || req.url!=='/v1/chat/completions' || req.headers.authorization!=='Bearer '+token || req.headers.origin) return res.writeHead(403).end();
+  try {
+    let raw='';
+    for await (const chunk of req) raw+=chunk;
+    const body=JSON.parse(raw);
+    if(body.model!==model) throw Error('Unexpected model');
+    const content=await infer(body);
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',content}}]}));
+  } catch(e) {res.writeHead(502).end(e.message);}
+});
+server.listen(0,'127.0.0.1',()=>{
+  const child=spawn(process.execPath,['tests/eval/realWorld.mjs','product-airpods','product-shoes','rent','car-f150-2023','flight-bos-mia'],{
+    stdio:'inherit',env:{...process.env,AB_MODEL:model,AB_BASE_URL:'http://127.0.0.1:'+server.address().port+'/v1',AB_PROXY_TOKEN:token}});
+  child.once('exit',code=>{server.close();process.exitCode=code??1;});
+});

@@ -57,7 +57,7 @@ const practice = http.createServer((req, res) => {
 await new Promise((r) => practice.listen(0, '127.0.0.1', r));
 const PRACTICE_URL = `http://127.0.0.1:${practice.address().port}`;
 
-const LIVE = { baseUrl: process.env.AB_BASE_URL || 'http://localhost:11434/v1', apiKey: 'x', model: process.env.AB_MODEL || 'gemma4:26b-a4b-it-qat' };
+const LIVE = { baseUrl: process.env.AB_BASE_URL || 'http://localhost:11434/v1', apiKey: process.env.AB_PROXY_TOKEN || 'x', autoDetect: !process.env.AB_PROXY_TOKEN, model: process.env.AB_MODEL || 'gemma4:26b-a4b-it-qat' };
 
 const answers = (address) =>
   new Promise((resolve) => {

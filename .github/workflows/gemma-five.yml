@@ -1,0 +1,28 @@
+name: Gemma 4 26B five public cases
+on:
+  push:
+    branches: [eval/gemma-five]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    if: github.event.repository.visibility == 'public' && github.repository == 'anay-lp/Tabhaus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci && npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Verify model and run five public prompts
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: xvfb-run -a node tests/eval/gemmaFive.mjs
+      - if: always() && hashFiles('tests/eval/results/*.json') != ''
+        run: node tests/eval/grade.mjs tests/eval/results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
