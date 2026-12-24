@@ -175,3 +175,15 @@ test('discovery searches preserve the rental location and never become evidence'
   for (const hit of [...seeds,...listingSeeds('cheapest new AirPods Pro')]) assert.equal(detailKind(hit.url),'');
   assert.deepEqual(listingSeeds('cheapest case for AirPods Pro'),[]);
 });
+test('small fees on recent cars are not verified purchase prices',()=>{
+  const {checkedVehicle}=require('../../dist-service/researchAgent.js');
+  const title='2023 Ford F150 SuperCrew Cab',url='https://www.carvana.com/vehicle/4985879';
+  const p={title,url,text:title+' $1,140'};
+  for(const offers of [[],[{name:title,url,price:'1140',currency:'USD'}]])
+    assert.deepEqual(checkedVehicle('cheapest 2023 f150',{...p,offers}),[]);
+});
+test('login redirects and CDN errors are not sources',()=>{
+  const {isBlockedPage}=require('../../dist-service/researchAgent.js');
+  for(const title of ['Log in | RealPro Dashboard','ERROR: The request could not be satisfied'])
+    assert.ok(isBlockedPage({title,text:'x'.repeat(2000)}));
+});

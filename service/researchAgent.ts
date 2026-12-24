@@ -362,6 +362,8 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
           `(() => {
             const root = (document.querySelector('article, main, [role="main"], #content') || document.body).cloneNode(true);
             root.querySelectorAll('script, style, nav, footer, aside, noscript, svg, form, [aria-hidden="true"]').forEach((e) => e.remove());
+            // Detached clones lose layout boundaries. Keep prices separate from adjacent numbers.
+            root.querySelectorAll('h1,h2,h3,p,li,div,section,br,dt,dd,tr').forEach(e=>e.after('\\n'));
             const lines = (root.innerText || root.textContent || '').split('\\n').map((l) => l.replace(/\\s+/g, ' ').trim()).filter((l) => l.length > 2);
             const seen = new Set();
             const links = Array.from((document.querySelector('main, [role="main"], #content') || document.body).querySelectorAll('a[href]'))
@@ -430,6 +432,19 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               items.push({ name: name.slice(0, 200), price: price.replace(/\\s/g, ''), url: a.href.slice(0, 600) });
             }
             const blocks = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).slice(0,20).map(s => s.textContent || '').filter(t => t.length <= 200000);
+            // Read product metadata only when each property has a single unambiguous value.
+            const meta=key=>{
+              const values=new Set(Array.from(document.querySelectorAll('meta[property="'+key+'"]')).map(m=>m.content.trim()).filter(Boolean));
+              return values.size===1 ? [...values][0] : '';
+            };
+            const price=meta('product:price:amount'), priceCurrency=meta('product:price:currency');
+            const availability=meta('product:availability'), condition=meta('product:condition');
+            const productUrl=meta('og:url'), productName=meta('og:title');
+            if (meta('og:type')==='product' && productUrl && productName && price && priceCurrency==='USD' &&
+                /^in[ _-]?stock$/i.test(availability) && /^new$/i.test(condition)) {
+              blocks.push(JSON.stringify({'@type':'Product',name:productName,url:productUrl,
+                offers:{price,priceCurrency,availability:'InStock',itemCondition:'NewCondition'}}));
+            }
             const hrefs = Array.from(new Set(Array.from(document.querySelectorAll('a[href]'))
               .filter(a => !a.closest('header, footer, nav')).map(a => a.href)
               .filter(u => u.startsWith('https://') && u.length <= 600))).slice(0, 800);
@@ -853,6 +868,7 @@ export function datedAgo(text: string, now = new Date()): string {
 /** A bot wall or access-denied page instead of the site's content. */
 export function isBlockedPage(page: { title: string; text: string }): boolean {
   return (
+    /^(?:log ?in|sign ?in|error: the request could not be satisfied|internal server error|bad gateway|service unavailable)\b/i.test(page.title.trim()) ||
     /\bpage unavailable$/i.test(page.title.trim()) ||
     /^(?:\d{3}\s*-\s*)?(just a moment|attention required|access denied|are you a robot|robot or human|pardon our interruption|security check)\b/i.test(page.title.trim()) ||
     (page.text.length < 1500 && (HUMAN_CHECK.test(page.text) || /\b(access (to this page has been )?denied|enable javascript and cookies to continue)\b/i.test(page.text)))
@@ -993,15 +1009,18 @@ export function checkedVehicle(topic:string, p:ResearchSource): Offer[] {
   const norm = (s:string) => s.toLowerCase().replace(/[^a-z0-9]/g,'');
   const matches = (s:string) => norm(s).includes(norm(car.year+car.label+car.name));
   if (!matches(p.title)) return [];
-  const own=(p.offers||[]).filter(x=>matches(x.name) && x.currency==='USD' && dollars(x.price)>1000 &&
+  // Small amounts on vehicles often represent delivery or a down payment.
+  // Keep these as leads for manual review, even if a site marks them up as prices.
+  const minimum=5000;
+  const own=(p.offers||[]).filter(x=>matches(x.name) && x.currency==='USD' && dollars(x.price)>minimum &&
     x.url.split('?')[0]===p.url.split('?')[0] && (!x.availability || x.availability==='InStock'));
   if (p.offers?.some(x=>x.price || x.availability || x.currency)) return new Set(own.map(x=>x.price)).size===1 ? own.slice(0,1) : [];
   const head=p.text.slice(0,1500);
   if (!matches(head)) return [];
   const prices = [...new Set([...head.matchAll(/\$\s*(?:\d{1,3}(?:,\d{3})+|\d{4,})(?:\.\d{2})?(?!\d|[,.]\d)/g)]
     .map(m=>dollars(m[0])))];
-  if (prices.length!==1 || !(prices[0]>1000) ||
-      /(?:down payment|cash down|msrp|estimated value|trade.in|savings|discount|rebate|deposit)|\$\s*[\d,.]+\s*(?:\/\s*mo|per month|monthly|down|off\b)/i.test(head)) return [];
+  if (prices.length!==1 || !(prices[0]>minimum) ||
+      /(?:shipping|delivery fee|transport fee|down payment|cash down|msrp|estimated value|trade.in|savings|discount|rebate|deposit)|\$\s*[\d,.]+\s*(?:\/\s*mo|per month|monthly|down|off\b)/i.test(head)) return [];
   return [{name:p.title,url:p.url,price:String(prices[0]),currency:'USD'}];
 }
 
@@ -1075,7 +1094,10 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   const checked: Offer[] = [];
   const evaluate = (p:ResearchSource) => {
     if (!webAddress(p.url) || detailKind(p.url)!==plan.kind || isBlockedPage(p)) return;
-    if (detailLead(topic,p)) leads.set(p.url,p);
+    const key=new URL(p.url);
+    if (key.hostname==='www.apple.com') key.search='';
+    key.hash='';
+    if (detailLead(topic,p) && !leads.has(key.href)) leads.set(key.href,p);
     if (plan.kind==='car') checked.push(...checkedVehicle(topic,p));
     else for (const x of exactOffers(topic,p.url,plan.kind==='rent' && !p.offers?.some(x=>x.rental && x.price) ? rentalFromPage(p) : (p.offers || []))) {
       if (candidate(x,'',topic)) checked.push(x);
@@ -1214,7 +1236,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
   const route = direct.find(d=>d.title==='Google Flights search');
-  if (route && missedLive.includes(route.title) && datesIn(topic).length) {
+  const departure=route && datesIn(topic)[0];
+  const liveFlight=route && pages[picked.indexOf(route)];
+  if (route && departure && (!liveFlight || !datesIn(liveFlight.text).includes(departure) ||
+      (/\bone[ -]way/i.test(topic) && !/\bone[ -]way/i.test(liveFlight.text)))) {
     return {output:'I couldn’t verify a live fare for the requested date. [Check the route and dates on Google Flights]('+route.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+').', sources:[]};
   }
   // Cars.com often shows a human check: look at Autotrader instead, and read CarGurus results by code too.
@@ -1293,6 +1318,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   const leads=new Map<string,ResearchSource>();
   const matches = await discoverOffers(topic,readable,results.flat(),o,leads);
   o.log('action','Matching detail pages: '+leads.size);
+  if (!matches.length && !leads.size && plan?.kind==='rent') {
+    const seed=listingSeeds(topic)[0];
+    if (seed) return {output:'I couldn’t verify an individual listing or monthly rent. [Search '+plan.query+' on Apartments.com]('+seed.url+').',sources:[]};
+  }
   if (!matches.length && leads.size) {
     const sources=[...leads.values()].slice(0,3);
     const rows=sources.map(p=>'- ['+p.title.replace(/[\r\n[\]<>*\\]/g,' ').slice(0,160)+']('+p.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+')');
