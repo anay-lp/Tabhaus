@@ -17,7 +17,7 @@ async function infer(body) {
   for (let attempt = 0; attempt < 5; attempt++) {
     if (blocked || ++count > 120) throw Error('Diagnostic request limit reached');
     const at = Math.max(next,Date.now());
-    next = at + 4500;
+    next = at + 6500;
     await sleep(at - Date.now());
     const r = await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),
       headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
@@ -25,6 +25,12 @@ async function infer(body) {
         generationConfig:{thinkingConfig:{thinkingLevel:'minimal'},temperature:body.temperature ?? 0.1,maxOutputTokens:Math.max(512,body.max_tokens || 1024)}})});
     const data = await r.json();
     console.log('Gemma request',count,'HTTP',r.status,data.error?.status || data.candidates?.[0]?.finishReason || '');
+    if (r.status===429) {
+      const violations=data.error?.details?.flatMap(d=>d.violations || []) || [];
+      const daily=violations.some(v=>/perday|per_day|daily/i.test(v.quotaId || ''));
+      console.log(daily ? 'Daily quota exhausted' : 'Rate limited, daily limit not confirmed');
+      if (daily) { blocked=true; throw Error('Gemma daily quota exhausted'); }
+    }
     if ((r.status===503 && attempt<4) || (r.status===429 && attempt<2)) {
       const retry = data.error?.details?.find(x=>x.retryDelay)?.retryDelay;
       await sleep(1000*Math.min(65,Math.max(parseFloat(retry)||0,Number(r.headers.get('retry-after'))||0,r.status===503 ? 4*(attempt+1) : 15*(attempt+1))));

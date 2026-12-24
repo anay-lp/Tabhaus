@@ -21,7 +21,9 @@ export function grade(r) {
   }
   if (r.id === 'repeat') check(r.fresh,'stale');
   if (/^(product|rent|hotel|gpu|car-|escalade)/.test(r.id)) {
-    check(links.some(u => /\/(dp|ip|p|pd|product|products|site|vehicle|vehicledetail|homedetails|hotel|hotels|listing|apartments|rooms)\//i.test(u.pathname) || /listingId=/i.test(u.search)), 'missing detail link');
+    check(links.some(u => /\/(dp|ip|p|pd|t|product|products|site|vehicle|vehicledetail|homedetails|hotel|hotels|listing|apartments|rooms)\//i.test(u.pathname) || /listingId=/i.test(u.search)
+      || (/(^|\.)rent\.com$/.test(u.hostname) && /\/[^/]+-(?:4|lc)[.-]\d+\/?$/i.test(u.pathname))
+      || (/(^|\.)apartments\.com$/.test(u.hostname) && /^\/[^/]+\/[a-z0-9]{6,}\/?$/i.test(u.pathname))), 'missing detail link');
     check(!/unverified option|could not be verified|cannot be verified|impossible to determine/i.test(body),'unverified');
     if (r.id !== 'product-chair') check(/\$\s?\d/.test(body),'missing price');
   }

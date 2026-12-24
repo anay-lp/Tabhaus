@@ -114,3 +114,30 @@ test('the five fixed prompts select the intended routes without changing user co
   assert.deepEqual(ids.map(id=>listingPlan(TASKS.find(t=>t.id===id).prompt)?.kind),['product','product','rent','car',undefined]);
   assert.equal(listingPlan('cheapest case for AirPods Pro'),null);
 });
+
+test('a shared product URL keeps size-specific stock but rejects conflicting size 10 offers',()=>{
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const shoe=(size,price,availability)=>({'@type':'Product',size,offers:{price,availability,priceCurrency:'USD'}});
+  const variants=[shoe(9,45,'OutOfStock'),shoe('US 10',72,'InStock')];
+  const read=()=>exactOffers(topic,url,offersFromJson([JSON.stringify({'@type':'ProductGroup',name:"Men's Running Shoes",url,hasVariant:variants})],url));
+  assert.deepEqual(read().map(x=>x.price),['72']);
+  variants.push(shoe(10,80,'InStock'));
+  assert.deepEqual(read(),[]);
+});
+
+test('list URLs are candidates, never verified prices',()=>{
+  const links=[];
+  const data={'@type':'ItemList',itemListElement:['/ip/123','/search?q=abc','javascript:void(0)'].map(url=>({'@type':'ListItem',url}))};
+  assert.deepEqual(offersFromJson([JSON.stringify(data)],url,links),[]);
+  assert.deepEqual(links,[url]);
+});
+
+test('detail leads need a matching page, even when price verification fails',()=>{
+  const {detailLead}=require('../../dist-service/researchAgent.js');
+  const q='find the cheapest 2 bedroom apartment for rent in Missoula, Montana right now';
+  const p={title:'North Russell Apts, Missoula, MT',text:'2 beds',url:'https://www.rent.com/montana/missoula-apartments/north-russell-4-123456'};
+  assert.ok(detailLead(q,p));
+  for(const extra of [{title:'Bozeman, MT'},{text:'3 beds'},{title:'Access Denied'},{url:'https://www.rent.com/montana/missoula-apartments/2-bedroom'}]) assert.equal(detailLead(q,{...p,...extra}),false);
+  assert.ok(detailLead('cheapest mens running shoes size 10 from a good brand',{...page,title:"Nike Men's Running Shoes"}));
+  assert.ok(!detailLead('cheapest new airpods pro',{...page,title:'AirPods Pro accessory bundle'}));
+});

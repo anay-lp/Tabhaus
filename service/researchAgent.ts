@@ -24,6 +24,7 @@ export interface ResearchSource {
   /** Each listing card's price, mileage, name and own page, as "$12,345 77k mi 2023 Ford F-150 -> address", read from the page's links. */
   listingLinks?: string[];
   /** Links on the page to a product, hotel or other named thing, with the price beside it when there is one. */
+  detailUrls?: string[];
   items?: ItemLink[];
   offers?: Offer[];
   /** A job posting's own structured data, when the page has it. */
@@ -356,7 +357,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       await Promise.race([tab.loadURL(url), sleep(14_000, signal)]);
       if (tab.isDestroyed()) return null;
       const grab = () =>
-        safeExecute<{ title: string; text: string; links: string; job: string; cardLinks: string[]; items: ItemLink[]; blocks: string[] }>(
+        safeExecute<{ title: string; text: string; links: string; job: string; cardLinks: string[]; hrefs: string[]; items: ItemLink[]; blocks: string[] }>(
           tab,
           `(() => {
             const root = (document.querySelector('article, main, [role="main"], #content') || document.body).cloneNode(true);
@@ -429,7 +430,10 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               items.push({ name: name.slice(0, 200), price: price.replace(/\\s/g, ''), url: a.href.slice(0, 600) });
             }
             const blocks = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).slice(0,20).map(s => s.textContent || '').filter(t => t.length <= 200000);
-            return { blocks, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
+            const hrefs = Array.from(new Set(Array.from(document.querySelectorAll('a[href]'))
+              .filter(a => !a.closest('header, footer, nav')).map(a => a.href)
+              .filter(u => u.startsWith('https://') && u.length <= 600))).slice(0, 800);
+            return { hrefs, blocks, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
           })()`,
           4000
         );
@@ -455,9 +459,10 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       })();
       // The posting's own data goes first in its text, where the notes and the date check can see it.
       const head = job ? `Posting data: ${job.title}${job.company ? ` at ${job.company}` : ''}${job.datePosted ? `, posted ${job.datePosted}` : ''}${job.remote ? ', remote' : ''}${job.place ? `, ${job.place}` : ''}${job.experience ? `, experience: ${job.experience}` : ''}\n` : '';
-      const offers = offersFromJson(page.blocks ?? [], tab.getURL() || url);
+      const hrefs = page.hrefs || [];
+      const offers = offersFromJson(page.blocks ?? [], tab.getURL() || url, hrefs);
       const facts = offers.slice(0, 10).map(({url: _, ...data}) => JSON.stringify(data)).join('\n');
-      return { offers, title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + (facts ? facts + '\n' : '') + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')), items: (page.items ?? []).filter((x) => !!safeHttpUrl(x.url)) };
+      return { detailUrls:hrefs.filter(u=>safeHttpUrl(u) && detailKind(u)), offers, title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + (facts ? facts + '\n' : '') + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')), items: (page.items ?? []).filter((x) => !!safeHttpUrl(x.url)) };
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -991,14 +996,36 @@ export function rentalFromPage(p:ResearchSource):Offer[] {
   return [{url:p.url,name:street[0],city:where[1].trim(),state:where[2],beds:[...beds][0],price:[...rents][0],currency:'USD',rental:true}];
 }
 
-async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchHit[], o:ResearchOptions) {
+export function detailLead(topic:string,p:ResearchSource):boolean {
+  const plan=listingPlan(topic);
+  if (!plan || detailKind(p.url)!==plan.kind || isBlockedPage(p) ||
+      /\b(sold|expired|unavailable|off market|not found|no longer available|out of stock)\b/i.test(p.title+' '+p.text.slice(0,350))) return false;
+  const car=carAsked(topic);
+  if (car) return p.title.toLowerCase().replace(/[^a-z0-9]/g,'').includes((car.year+car.label+car.name).toLowerCase().replace(/[^a-z0-9]/g,''));
+  if (plan.kind==='rent') {
+    const city=/\bin\s+([a-z ]+),\s*([a-z ]+?)(?:\s+right now|[.?!]|$)/i.exec(topic);
+    const beds=/\b(\d+)[ -]bedroom/i.exec(topic)?.[1];
+    if (!city || !beds) return false;
+    const state=STATE_ABBR[city[2].toLowerCase()] || city[2];
+    const head=p.title+' '+p.text.slice(0,900);
+    return new RegExp('\\b'+city[1]+',?\\s+'+state+'\\b','i').test(head) &&
+      new RegExp('\\b'+beds+'[ -]*(?:beds?|bedrooms?|br|bd)\\b','i').test(head);
+  }
+  if (/airpods/i.test(topic)) return /\bairpods pro\b/i.test(p.title) &&
+    !/bundle|accessory|case for|replacement|refurbished|renewed|ear tips|covers?|used|case only/i.test(p.title);
+  return /\bmen['’]?s\b/i.test(p.title) && /\brunning\b/i.test(p.title) && /\bshoes?\b/i.test(p.title);
+}
+
+async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchHit[], o:ResearchOptions, leads:Map<string,ResearchSource>) {
   const plan = listingPlan(topic);
   if (!plan || o.signal.aborted) return [];
   const urls = new Set<string>();
+  const unlabeled = new Set<string>();
   const add = (u:string, label:string) => {
     if (detailKind(u)!==plan.kind || !webAddress(u) || pages.some(p=>p.url===u)) return;
+    if (!label) { unlabeled.add(u); return; }
     if (plan.kind==='product' && !(/airpods/i.test(topic) ? /airpods.+pro/i : /running|sneaker/i).test(label+' '+u)) return;
-    if (plan.kind==='car' && !/vehicle|vehicledetail|vdp/.test(u)) return;
+    if (plan.kind==='product' && /airpods/i.test(topic) && /bundle|accessory.kit|replacement|case.for|refurbished/i.test(label+' '+u)) return;
     urls.add(u);
   };
   for (const p of pages) {
@@ -1006,11 +1033,14 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
     for (const x of [...(p.offers||[]),...(p.items||[])]) add(x.url,x.name);
   }
   for (const h of hits) add(h.url,h.title);
+  for (const p of pages) for (const u of p.detailUrls || []) add(u,'');
+  for (const url of unlabeled) urls.add(url);
   const checked: Offer[] = [];
   const evaluate = (p:ResearchSource) => {
     if (!webAddress(p.url) || detailKind(p.url)!==plan.kind || isBlockedPage(p)) return;
+    if (detailLead(topic,p)) leads.set(p.url,p);
     if (plan.kind==='car') checked.push(...checkedVehicle(topic,p));
-    else for (const x of exactOffers(topic,p.url,p.offers?.length ? p.offers : rentalFromPage(p))) {
+    else for (const x of exactOffers(topic,p.url,plan.kind==='rent' && !p.offers?.some(x=>x.rental && x.price) ? rentalFromPage(p) : (p.offers || []))) {
       if (candidate(x,'',topic)) checked.push(x);
     }
   };
@@ -1021,7 +1051,7 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
     await pool(batch,3,async u=>{
       if (o.signal.aborted) return;
       opened.add(u);
-      const page = await readPageIsolated(u,o.signal).catch(()=>null);
+      const page = await readPageIsolated(u,o.signal,/\$\s?\d/).catch(()=>null);
       if (page) evaluate(page);
     });
   };
@@ -1214,7 +1244,14 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       }
     }
   }
-  const matches = await discoverOffers(topic,readable,results.flat(),o);
+  const leads=new Map<string,ResearchSource>();
+  const matches = await discoverOffers(topic,readable,results.flat(),o,leads);
+  o.log('action','Matching detail pages: '+leads.size);
+  if (!matches.length && leads.size) {
+    const sources=[...leads.values()].slice(0,3);
+    const rows=sources.map(p=>'- ['+p.title.replace(/[\r\n[\]<>*\\]/g,' ').slice(0,160)+']('+p.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+')');
+    return {output:'**Unverified options**\n\nPrice, availability and all requested details could not be verified. Check these individual pages before choosing.\n\n'+rows.join('\n'),sources};
+  }
   if (matches.length && !/\b(compare|versus|and|or|near|within|shipping|delivered|only|except|excluding)\b/i.test(topic)) {
     return {output:offerAnswer(topic,matches), sources:matches.slice(0,3).map(x=>({url:x.url,title:x.name,text:x.price || ''}))};
   }
