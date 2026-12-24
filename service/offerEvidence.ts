@@ -31,6 +31,7 @@ export function offersFromJson(blocks: string[], base: string, discovered?: stri
   const list = (x: unknown) => Array.isArray(x) ? x : x ? [x] : [];
   let budget = 500;
   const groups = new Map<object,number>();
+  const types = (x:any):string[] => list(x?.['@type']).map(v=>str(v).replace(/^https?:\/\/schema\.org\//i,''));
   function visit(x: any, depth: number, parent?: any) {
     if (!x || typeof x !== 'object' || depth > 6 || --budget < 0 || out.length >= 80) return;
     for (const child of [x['@graph'], x.hasVariant, x.itemListElement, x.item, x.mainEntity]) {
@@ -43,19 +44,24 @@ export function offersFromJson(blocks: string[], base: string, discovered?: stri
       if (url && detailKind(url)) discovered?.push(url);
       return;
     }
-    if (!/^(Product|Car|Vehicle|Hotel|Apartment|Accommodation|SingleFamilyResidence|VacationRental|RealEstateListing)$/i.test(str(x['@type']))) return;
+    if (!types(x).some(t=>/^(Product|IndividualProduct|Car|Vehicle|Hotel|Apartment|Accommodation|SingleFamilyResidence|VacationRental|RealEstateListing)$/i.test(t))) return;
     const name = str(x.name || x.address?.streetAddress || parent?.name);
-    for (const o of list(x.offers || {}).slice(0, 20)) {
+    const raw = list(x.offers || {}).slice(0,20);
+    const offers = raw.flatMap(o=>types(o).includes('AggregateOffer') && o.offers ? list(o.offers).slice(0,20) : [o]);
+    for (const o of offers) {
       if (!o || !name || out.length >= 80) continue;
       const target = str(o.url || x.url || parent?.url);
-      if (!target && (depth > 0 || !detailKind(base))) continue;
+      // A fragment identifies the product on this page, never a list sibling.
+      const id = typeof x['@id']==='string' ? webAddress(x['@id'],base) : '';
+      const samePage = id && id.split('#')[0]===base.split('#')[0];
+      if (!target && (!detailKind(base) || (depth > 0 && !samePage))) continue;
       const url = webAddress(target || base, base);
       if (!url) continue;
       const spec = list(o.priceSpecification).find(v=>v?.price != null);
       const rental = /LeaseOut|Rent/i.test(str(o.businessFunction)) || /month|MON\b/i.test(str(spec?.unitText || spec?.unitCode));
       if (parent && !groups.has(parent)) groups.set(parent,groups.size+1);
       out.push({ name, url, rental, variantGroup:groups.get(parent), price: str(o.price ?? spec?.price), currency: str(o.priceCurrency || spec?.priceCurrency), sku: str(x.sku),
-        availability: str(o.availability).split('/').pop(), condition: str(o.itemCondition || x.itemCondition).split('/').pop(),
+        availability: str(o.availability).trim().replace(/\/$/,'').split('/').pop(), condition: str(o.itemCondition || x.itemCondition).split('/').pop(),
         size: str(x.size?.name || x.size || o.size?.name || o.size).trim().replace(/^US\s+(\d+(?:\.\d+)?)$/i,'$1'), city: str(x.address?.addressLocality), state: str(x.address?.addressRegion),
         beds: str(x.numberOfBedrooms?.value ?? x.numberOfBedrooms), stars: str(x.starRating?.ratingValue) });
     }
@@ -107,6 +113,8 @@ export function detailKind(raw: string) {
   const {pathname:p,hostname:h} = new URL(raw);
   if (/\/(search|reviews?|guides?|category|compare|deals)(\/|$)/i.test(p)) return '';
   if (/\/(vehicledetail|vehicle|vdp|cars-for-sale\/(?:vehicle|all-cars\/vehicle))\/[\w-]{5,}/i.test(p)) return 'car';
+  if (/(^|\.)realtor\.com$/.test(h) && /^\/rentals\/details\/[^/]+_M[\d-]+\/?$/i.test(p)) return 'rent';
+  if (/(^|\.)apple\.com$/.test(h) && /^\/shop\/buy-airpods\/airpods-pro(?:-[\w-]+)?\/?$/i.test(p)) return 'product';
   if (/(^|\.)rent\.com$/.test(h) && /\/[^/]+-(?:4|lc)[.-]\d+\/?$/i.test(p)) return 'rent';
   if (/\/homedetails\/[^/]+\/\d+_zpid|\/apa\/d\/.+\/\d+\.html|\/apartments\/.+\/[\w-]{5,}/i.test(p) ||
       (/(^|\.)apartments\.com$/.test(h) && /^\/[^/]+\/[a-z0-9]{6,}\/?$/i.test(p))) return 'rent';
@@ -130,7 +138,7 @@ export function exactOffers(topic: string, url: string, offers: Offer[]): Offer[
       return (!gen || gen === /airpods pro\s+(\d+)/i.exec(x.name)?.[1]) && /^(New|NewCondition)$/i.test(x.condition || '');
     }
     return /\brunning shoes\b/i.test(topic) && /\brunning\b/i.test(x.name) && /\bshoes?\b/i.test(x.name)
-      && (!/\bmen'?s\b/i.test(topic) || /\bmen'?s\b/i.test(x.name)) && !/kids|youth|women'?s/i.test(x.name);
+      && (!/\bmen['’]?s\b/i.test(topic) || /\bmen['’]?s\b/i.test(x.name)) && !/kids|youth|women['’]?s/i.test(x.name);
   });
   // A single product page can host multiple explicit size variants.
   // Keep contradictory offers for the requested size ambiguous.

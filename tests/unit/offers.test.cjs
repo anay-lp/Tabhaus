@@ -141,3 +141,29 @@ test('detail leads need a matching page, even when price verification fails',()=
   assert.ok(detailLead('cheapest mens running shoes size 10 from a good brand',{...page,title:"Nike Men's Running Shoes"}));
   assert.ok(!detailLead('cheapest new airpods pro',{...page,title:'AirPods Pro accessory bundle'}));
 });
+
+
+test('graph product fragment resolves on its own page with explicit child offers',()=>{
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const data={'@graph':[{'@type':['Thing','https://schema.org/Product'],'@id':'#product',name:'Apple AirPods Pro 3',
+    offers:{'@type':'AggregateOffer',lowPrice:90,offers:[{price:180,priceCurrency:'USD',availability:'https://schema.org/InStock/',itemCondition:'NewCondition'}]}}]};
+  const read=()=>exactOffers('cheapest new AirPods Pro',url,offersFromJson([JSON.stringify(data)],url));
+  assert.deepEqual(read().map(x=>x.price),['180']);
+  data['@graph'][0]['@id']='/ip/987#product';
+  assert.deepEqual(read(),[]);
+});
+test('empty vehicle metadata permits a single cash price but not financing or contradictory inventory',()=>{
+  const {checkedVehicle}=require('../../dist-service/researchAgent.js');
+  const q='cheapest 2023 f150',title='2023 Ford F-150',url='https://www.autotrader.com/cars-for-sale/vehicle/730123456';
+  const page={title,url,offers:[{name:title,url}],text:title+' $ 18990'};
+  assert.equal(checkedVehicle(q,page)[0].price,'18990');
+  for(const suffix of [' down','/mo',' off',' MSRP',' $19,500'])
+    assert.deepEqual(checkedVehicle(q,{...page,text:page.text+suffix}),[]);
+  assert.deepEqual(checkedVehicle(q,{...page,offers:[{name:title,url,availability:'SoldOut'}]}),[]);
+});
+test('another seller gets a slot even when the first domain has many links',()=>{
+  const {listingBatch}=require('../../dist-service/researchAgent.js');
+  const group=Array.from({length:8},(_,i)=>url+i);
+  const second='https://www.target.com/p/other';
+  assert.deepEqual(listingBatch([...group,second]),[group[0],second,...group.slice(1,4)]);
+});

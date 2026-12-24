@@ -964,9 +964,9 @@ export function listingPlan(q: string) {
   const place = /\b(?:in|near)\s+([a-z ]+),\s*([a-z ]+?)(?:\s+right now|[.?!]|$)/i.exec(q);
   const bedrooms = /\b(\d+)[ -]bedroom/i.exec(q);
   if (place && bedrooms && /\brent\b/i.test(q))
-    return {kind:'rent',query:place[1]+' '+(STATE_ABBR[place[2].toLowerCase()] || place[2])+' '+bedrooms[1]+' bedroom apartment for rent',sites:['apartments.com','zillow.com/homedetails']};
-  if (/\bairpods pro\b/i.test(q) && LISTINGS.test(q)) return {kind:'product',query:'Apple AirPods Pro new in stock',sites:['bestbuy.com/product','walmart.com/ip']};
-  if (/\brunning shoes\b/i.test(q) && /\bsize\s+\d/i.test(q)) return {kind:'product',query:q.replace(/from a good brand/i,''),sites:['zappos.com/p','nike.com/t']};
+    return {kind:'rent',query:place[1]+' '+(STATE_ABBR[place[2].toLowerCase()] || place[2])+' '+bedrooms[1]+' bedroom apartment for rent',sites:['apartments.com','zillow.com/homedetails','realtor.com/rentals/details']};
+  if (/\bairpods pro\b/i.test(q) && LISTINGS.test(q)) return {kind:'product',query:'Apple AirPods Pro new in stock',sites:['bestbuy.com/product','walmart.com/ip','apple.com/shop/buy-airpods','target.com/p']};
+  if (/\brunning shoes\b/i.test(q) && /\bsize\s+\d/i.test(q)) return {kind:'product',query:q.replace(/from a good brand/i,''),sites:['zappos.com/p','nike.com/t','runningwarehouse.com','brooksrunning.com']};
   return null;
 }
 
@@ -978,9 +978,14 @@ export function checkedVehicle(topic:string, p:ResearchSource): Offer[] {
   if (!matches(p.title)) return [];
   const own=(p.offers||[]).filter(x=>matches(x.name) && x.currency==='USD' && dollars(x.price)>1000 &&
     x.url.split('?')[0]===p.url.split('?')[0] && (!x.availability || x.availability==='InStock'));
-  if (p.offers?.length) return new Set(own.map(x=>x.price)).size===1 ? own.slice(0,1) : [];
-  const prices = [...new Set(p.text.slice(0,1500).match(/\$\d{1,3}(?:,\d{3})+(?!\s*\/mo)/g))];
-  return prices.length===1 && matches(p.text.slice(0,1500)) ? [{name:p.title,url:p.url,price:prices[0]}] : [];
+  if (p.offers?.some(x=>x.price || x.availability || x.currency)) return new Set(own.map(x=>x.price)).size===1 ? own.slice(0,1) : [];
+  const head=p.text.slice(0,1500);
+  if (!matches(head)) return [];
+  const prices = [...new Set([...head.matchAll(/\$\s*(?:\d{1,3}(?:,\d{3})+|\d{4,})(?:\.\d{2})?(?!\d|[,.]\d)/g)]
+    .map(m=>dollars(m[0])))];
+  if (prices.length!==1 || !(prices[0]>1000) ||
+      /(?:down payment|cash down|msrp|estimated value|trade.in|savings|discount|rebate|deposit)|\$\s*[\d,.]+\s*(?:\/\s*mo|per month|monthly|down|off\b)/i.test(head)) return [];
+  return [{name:p.title,url:p.url,price:String(prices[0]),currency:'USD'}];
 }
 
 export function rentalFromPage(p:ResearchSource):Offer[] {
@@ -1016,6 +1021,21 @@ export function detailLead(topic:string,p:ResearchSource):boolean {
   return /\bmen['’]?s\b/i.test(p.title) && /\brunning\b/i.test(p.title) && /\bshoes?\b/i.test(p.title);
 }
 
+export function listingBatch(urls:string[]) {
+  const hosts = new Map<string,string[]>();
+  for (const u of urls) {
+    const host=new URL(u).hostname.replace(/^www\./,'');
+    if (!hosts.has(host)) hosts.set(host,[]);
+    hosts.get(host)!.push(u);
+  }
+  const batch:string[]=[];
+  for (let i=0;i<5;i++) for (const group of hosts.values()) {
+    if (group[i]) batch.push(group[i]);
+    if (batch.length===5) return batch;
+  }
+  return batch;
+}
+
 async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchHit[], o:ResearchOptions, leads:Map<string,ResearchSource>) {
   const plan = listingPlan(topic);
   if (!plan || o.signal.aborted) return [];
@@ -1047,7 +1067,8 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   pages.forEach(evaluate);
   const opened = new Set<string>();
   const scan = async () => {
-    const batch = [...urls].filter(u=>!opened.has(u)).slice(0,5);
+    // Round-robin by host so a blocked store cannot consume the entire batch.
+    const batch = listingBatch([...urls].filter(u=>!opened.has(u)));
     await pool(batch,3,async u=>{
       if (o.signal.aborted) return;
       opened.add(u);
@@ -1166,11 +1187,15 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     if (page && live && !/\$\s?\d/.test(page.text)) page = null;
     remember(hit.url, !!page);
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
-    else if (live) missedLive.push(hit.title.replace(/:\s*/, ' (').replace(/, cheapest first$/, '') + ')');
+    else if (live) missedLive.push(hit.title.includes(':') ? hit.title.replace(/:\s*/, ' (').replace(/, cheapest first$/, '') + ')' : hit.title);
     return page ? ({ ...page, title: page.title || hit.title, about: live ? hit.about : undefined, priceFirst: live && hit.priceFirst } as ResearchSource) : null;
   });
   if (o.signal.aborted) throw new Error('Aborted');
   const readable = pages.filter((p): p is ResearchSource => p !== null);
+  const route = direct.find(d=>d.title==='Google Flights search');
+  if (route && missedLive.includes(route.title) && datesIn(topic).length) {
+    return {output:'I couldn’t verify a live fare for the requested date. [Check the route and dates on Google Flights]('+route.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+').', sources:[]};
+  }
   // Cars.com often shows a human check: look at Autotrader instead, and read CarGurus results by code too.
   let instead = '';
   for (const b of missedLive.length ? backupListings(topic) : []) {
