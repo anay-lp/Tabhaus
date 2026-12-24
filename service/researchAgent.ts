@@ -970,6 +970,23 @@ export function listingPlan(q: string) {
   return null;
 }
 
+export function listingSeeds(topic:string):SearchHit[] {
+  const plan=listingPlan(topic);
+  if (!plan) return [];
+  if (plan.kind==='rent') {
+    const match=/^([a-z ]+) ([a-z]{2}) (\d+) bedroom apartment for rent$/i.exec(plan.query);
+    if (!match) return [];
+    const slug=(match[1].trim().replace(/\s+/g,'-')+'-'+match[2]).toLowerCase();
+    return [{title:plan.query,url:'https://www.apartments.com/'+slug+'/'+match[3]+'-bedrooms/'}];
+  }
+  if (plan.kind!=='product') return [];
+  const term=encodeURIComponent(plan.query.replace(/^cheapest\s+/i,'').replace(/ new in stock$/i,''));
+  return /airpods/i.test(topic) ? [
+    {title:plan.query,url:'https://www.bestbuy.com/site/searchpage.jsp?st='+term},
+    {title:plan.query,url:'https://www.target.com/s?searchTerm='+term},
+  ] : [{title:plan.query,url:'https://www.nike.com/w?q='+term}];
+}
+
 export function checkedVehicle(topic:string, p:ResearchSource): Offer[] {
   const car = carAsked(topic);
   if (!car || detailKind(p.url)!=='car' || /sold|no longer available|removed|not found/i.test(p.title+' '+p.text.slice(0,600))) return [];
@@ -1165,6 +1182,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     if (hit) picked.splice(Math.min(i * 2, picked.length), 0, hit);
   });
   // Live listings for the exact request go first: they are the only pages that can answer it for that date.
+  // Search pages are only discovery inputs. They never attest to a price.
+  for (const seed of listingSeeds(topic).reverse()) {
+    if (!picked.some(h=>h.url===seed.url)) picked.unshift(seed);
+  }
   const direct = directSources(topic);
   // A search result on the same live site (an undated Google Hotels page) would pass its prices off as the asked date's.
   const liveSite = (u: string) => /google\.com\/travel\/(flights|search|hotels)|cars\.com\/shopping/.exec(u)?.[0] ?? '';

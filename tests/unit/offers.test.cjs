@@ -167,3 +167,11 @@ test('another seller gets a slot even when the first domain has many links',()=>
   const second='https://www.target.com/p/other';
   assert.deepEqual(listingBatch([...group,second]),[group[0],second,...group.slice(1,4)]);
 });
+test('discovery searches preserve the rental location and never become evidence',()=>{
+  const {listingSeeds}=require('../../dist-service/researchAgent.js');
+  const {detailKind}=require('../../dist-service/offerEvidence.js');
+  const seeds=listingSeeds('find the cheapest 2 bedroom apartment for rent in Missoula, Montana right now');
+  assert.equal(seeds[0].url,'https://www.apartments.com/missoula-mt/2-bedrooms/');
+  for (const hit of [...seeds,...listingSeeds('cheapest new AirPods Pro')]) assert.equal(detailKind(hit.url),'');
+  assert.deepEqual(listingSeeds('cheapest case for AirPods Pro'),[]);
+});

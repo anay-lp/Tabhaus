@@ -10,11 +10,11 @@ const model = 'gemma-4-26b-a4b-it';
 const token = randomUUID();
 const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent';
 let next = 0, count = 0, blocked = false;
-async function infer(body) {
+async function infer(body, attempts=5) {
   const prompt = body.messages.map(m => m.role + ': ' + (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n\n');
   const schema = body.response_format?.json_schema?.schema;
   const suffix = schema ? '\nReturn only JSON matching this schema: ' + JSON.stringify(schema) : '';
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     if (blocked || ++count > 120) throw Error('Diagnostic request limit reached');
     const at = Math.max(next,Date.now());
     next = at + 6500;
@@ -23,7 +23,10 @@ async function infer(body) {
       headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
       body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt+suffix}]}],
         generationConfig:{thinkingConfig:{thinkingLevel:'minimal'},temperature:body.temperature ?? 0.1,maxOutputTokens:Math.max(512,body.max_tokens || 1024)}})});
-    const data = await r.json();
+    const data = await r.json().catch(err=>{
+      if (r.ok) throw err;
+      return {};
+    });
     console.log('Gemma request',count,'HTTP',r.status,data.error?.status || data.candidates?.[0]?.finishReason || '');
     if (r.status===429) {
       const violations=data.error?.details?.flatMap(d=>d.violations || []) || [];
@@ -31,9 +34,9 @@ async function infer(body) {
       console.log(daily ? 'Daily quota exhausted' : 'Rate limited, daily limit not confirmed');
       if (daily) { blocked=true; throw Error('Gemma daily quota exhausted'); }
     }
-    if ((r.status===503 && attempt<4) || (r.status===429 && attempt<2)) {
+    if (([502,503,504].includes(r.status) && attempt+1<attempts) || (r.status===429 && attempt<2)) {
       const retry = data.error?.details?.find(x=>x.retryDelay)?.retryDelay;
-      await sleep(1000*Math.min(65,Math.max(parseFloat(retry)||0,Number(r.headers.get('retry-after'))||0,r.status===503 ? 4*(attempt+1) : 15*(attempt+1))));
+      await sleep(1000*Math.min(65,Math.max(parseFloat(retry)||0,Number(r.headers.get('retry-after'))||0,r.status===429 ? 15*(attempt+1) : 5*2**attempt)));
       continue;
     }
     if ([401,403,429].includes(r.status)) blocked=true;
@@ -43,7 +46,7 @@ async function infer(body) {
     return content;
   }
 }
-await infer({messages:[{role:'user',content:'Reply OK'}],max_tokens:64});
+await infer({messages:[{role:'user',content:'Reply OK'}],max_tokens:64},8);
 const server=http.createServer(async(req,res)=>{
   if (req.method!=='POST' || req.url!=='/v1/chat/completions' || req.headers.authorization!=='Bearer '+token || req.headers.origin) return res.writeHead(403).end();
   try {
