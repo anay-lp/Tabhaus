@@ -232,6 +232,10 @@ for (const task of tasks) {
           try {const u=new URL(m[1]);return [createHash('sha256').update(u.origin+u.pathname).digest('hex')]} catch {return []}
         });
         console.log('AUDIT',task.id,answer.status,'documents',pages.size,'linked paths read',new Set(links.filter(h=>pages.has(h))).size,'searches',answer.log.filter(l=>l.startsWith('action: Searching:')).length);
+        const verified=answer.status==='completed' && /^\*\*(?:Lowest prices among|One verified listing|Lowest advertised monthly rents)/.test(answer.output) &&
+          links.some(h=>pages.has(h)) && /\$[\d,]+/.test(answer.output);
+        answer.verified=verified;
+        console.log('Evidence check',task.id,verified?'verified listing':'missing verified listing');
         if(task.repeat) console.log('Replay sample:',answer.output.slice(0,350));
       }
       return answer;
@@ -270,6 +274,7 @@ practice.close();
 if (results.some(r => ['crash', 'timeout', 'error'].includes(r.status))) process.exitCode = 1;
 
 // The five-case diagnostic must fail when a browser task completed without the requested evidence.
+if (audit && results.some(r=>!r.verified || (r.first && !r.first.verified))) process.exitCode=1;
 if (process.env.AB_REQUIRE_EVIDENCE==='1' && (results.length!==tasks.length || results.some(r=>r.assessment?.flags?.length!==0))) {
   console.error('One or more live tasks are missing required evidence. See the per-case flags.');
   process.exitCode=1;

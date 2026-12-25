@@ -531,6 +531,28 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               blocks.push(JSON.stringify({'@type':'Product',name:productName,url:productUrl,
                 offers:{price,priceCurrency,availability:'InStock',itemCondition:'NewCondition'}}));
             }
+            // Microdata is sometimes the only machine-readable offer. Scope every
+            // field to one product and one offer so siblings cannot supply stock.
+            const main=document.querySelector('main,[role="main"]') || document.body;
+            const products=Array.from(main.querySelectorAll('[itemscope][itemtype$="/Product"]'));
+            if (products.length===1) {
+              const product=products[0];
+              const props=(root,key)=>Array.from(root.querySelectorAll('[itemprop~="'+key+'"]'))
+                .filter(e=>e.parentElement?.closest('[itemscope]')===root);
+              const field=(root,key)=>{
+                const values=new Set(props(root,key).map(e=>e.getAttribute('content') || e.getAttribute('href') || e.innerText?.trim()).filter(Boolean));
+                return values.size===1 ? [...values][0] : '';
+              };
+              const name=field(product,'name');
+              const scopes=props(product,'offers').filter(e=>e.getAttribute('itemtype')?.endsWith('/Offer'));
+              if (name && scopes.length===1) {
+                const offer=scopes[0],price=field(offer,'price'),priceCurrency=field(offer,'priceCurrency');
+                const availability=field(offer,'availability'),itemCondition=field(offer,'itemCondition') || field(product,'itemCondition');
+                const url=field(offer,'url') || field(product,'url');
+                if (url && price && priceCurrency && availability)
+                  blocks.push(JSON.stringify({'@type':'Product',name,offers:{url,price,priceCurrency,availability,itemCondition}}));
+              }
+            }
             const hrefs = Array.from(new Set(Array.from(document.querySelectorAll('a[href]'))
               .filter(a => !a.closest('header, footer, nav')).map(a => a.href)
               .filter(u => u.startsWith('https://') && u.length <= 600))).slice(0, 800);
@@ -576,6 +598,11 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               const states=texts('[data-test="stockStatus"],[data-testid="availability"],[itemprop="availability"],[data-test="availability"]');
               const controls=Array.from(area.querySelectorAll('button')).filter(b=>visibleNode(b) && !b.closest('aside,li') && /^add to (cart|bag)$/i.test(b.innerText.trim()));
               const condition=area.innerText.match(/\\bCondition:\\s*(New|Used|Refurbished)\\b/i)?.[1] || '';
+              for(const region of area.querySelectorAll('[data-test*="product-detail-fulfillment"],[data-testid="fulfillment"]')) {
+                if (!visibleNode(region)) continue;
+                const lines=region.innerText.split('\\n').map(t=>t.trim());
+                states.push(...lines.filter(t=>/^(?:in stock|out of stock|sold out|unavailable|available for shipping)$/i.test(t)));
+              }
               const state=states.length ? [...new Set(states)].join(' ') : '';
               const selectable=area.querySelector('select[name*="size" i],input[name*="size" i],input[name*="color" i]');
               panel={name:titles[0].innerText.trim().slice(0,200),prices:prices.slice(0,20),status:state,condition,
@@ -589,7 +616,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       // Search pages draw their results a few seconds after loading.
       const readyForListing=()=>{
         if (!page) return false;
-        if (waitFor==='listing') return page.hrefs.some(h=>!!detailKind(h));
+        if (waitFor==='listing') return page.hrefs.filter(h=>!!detailKind(h)).length>=3;
         if (waitFor==='product') return !!page.panel?.status || page.blocks.some(b=>b.includes('availability'));
         return page.flightView && flightTopic ? !!datedFare(flightTopic,page.flightView) : !!ready?.test(page.text);
       };
@@ -602,7 +629,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
         if (tab.isDestroyed()) return null;
         page = (await grab()) ?? page;
       }
-      if (!page || page.text.length < 120) return null;
+      if (!page || (page.text.length < 120 && !page.blocks.some(b=>b.includes('availability')) && !page.panel?.status && !page.hrefs.some(h=>!!detailKind(h)))) return null;
       // Search results are written by strangers: lines that give an AI orders never reach the model.
       const job = (() => {
         try {
@@ -1493,7 +1520,14 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     : [...new Set([topic.slice(0, 120), ...queries])].slice(0, 4);
 
   const plan = listing;
-  if (plan) queries = [plan.query, ...plan.sites.map(site=>'site:'+site+' '+plan.query)].slice(0,6);
+  if (plan) {
+    queries=[plan.query,...plan.sites.map(site=>'site:'+site+' '+plan.query)];
+    if (plan.terms) {
+      const host=plan.sites[0];
+      queries.push('site:'+host+' '+plan.query+' in stock',plan.query+' '+host.split('.')[0]+' price');
+    }
+    queries=queries.slice(0,6);
+  }
   o.progress(`Searching ${queries.length} queries in parallel`);
   o.log('action','Searching: '+queries.join(', '));
   const results = await pool([...new Set(queries)], 4, async q => {
