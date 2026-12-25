@@ -51,6 +51,8 @@ export function offersFromJson(blocks: string[], base: string, discovered?: stri
     const offers = raw.flatMap(o=>types(o).includes('AggregateOffer') && o.offers ? list(o.offers).slice(0,20) : [o]);
     for (const o of offers) {
       if (!o || !name || out.length >= 80) continue;
+      const until=str(o.priceValidUntil);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(until) && until<new Date().toISOString().slice(0,10)) continue;
       const target = str(o.url || x.url || parent?.url);
       // A fragment identifies the product on this page, never a list sibling.
       const id = typeof x['@id']==='string' ? webAddress(x['@id'],base) : '';
@@ -113,6 +115,7 @@ export function detailKind(raw: string) {
   if (!webAddress(raw)) return '';
   const {pathname:p,hostname:h} = new URL(raw);
   if (/\/(search|reviews?|guides?|category|compare|deals)(\/|$)/i.test(p)) return '';
+  if (/^(?:www\.)?carmax\.com$/.test(h) && /^\/car\/\d{6,10}\/?$/.test(p)) return 'car';
   if (/\/(vehicledetail|vehicle|vdp|cars-for-sale\/(?:vehicle|all-cars\/vehicle))\/[\w-]{5,}/i.test(p)) return 'car';
   if (/(^|\.)craigslist\.org$/.test(h) && /^\/view\/d\/[\w-]+\/[\w-]{12,}\/?$/i.test(p)) return 'rent';
   if (/(^|\.)realtor\.com$/.test(h) && /^\/rentals\/details\/[^/]+_M[\d-]+\/?$/i.test(p)) return 'rent';
@@ -122,6 +125,10 @@ export function detailKind(raw: string) {
       (/(^|\.)apartments\.com$/.test(h) && /^\/[^/]+\/[a-z0-9]{6,}\/?$/i.test(p))) return 'rent';
   if (/\/(dp|ip|p|t|pd|product|products|sku|itm|gp\/product)\/[^/]+|\/site\/.+\/\d+\.p|\/prd\/.+|\/product-detail\/.+/i.test(p)) return 'product';
   return '';
+}
+
+export function airpodsAccessory(name:string) {
+  return /\b(?:accessor(?:y|ies)|replacement|covers?|protective|skin|ear tips?|single earbud|left only|right only|case only|case for|charging case for|airpods pro(?: \d+)? (?:charging )?cases?)\b/i.test(name);
 }
 
 export function exactOffers(topic: string, url: string, offers: Offer[]): Offer[] {
@@ -134,7 +141,7 @@ export function exactOffers(topic: string, url: string, offers: Offer[]): Offer[
     if (kind === 'rent') return !!x.city && !!x.beds && /\brent(?:al)?\b/i.test(topic) && !!x.rental;
     if (kind !== 'product' || !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability || '')) return false;
     if (/\bairpods pro\b/i.test(topic)) {
-      if (!/\bairpods pro\b/i.test(x.name) || /replacement|ear tips|covers?|protective|case only|case for|skin|single earbud|renewed|refurbished|left only|right only/i.test(x.name)) return false;
+      if (!/\bairpods pro\b/i.test(x.name) || airpodsAccessory(x.name) || /renewed|refurbished/i.test(x.name)) return false;
       if (!/\bbundle\b/i.test(topic) && /\bbundle\b|accessory kit/i.test(x.name)) return false;
       const gen = /airpods pro\s+(\d+)/i.exec(topic)?.[1];
       return (!gen || gen === /airpods pro\s+(\d+)/i.exec(x.name)?.[1]) && /^(New|NewCondition)$/i.test(x.condition || '');

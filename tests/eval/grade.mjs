@@ -22,11 +22,19 @@ export function grade(r) {
   if (r.id === 'repeat') check(r.fresh,'stale');
   if (/^(product|rent|hotel|gpu|car-|escalade)/.test(r.id)) {
     check(links.some(u => /\/(dp|ip|p|pd|t|product|products|site|vehicle|vehicledetail|homedetails|hotel|hotels|listing|apartments|rooms)\//i.test(u.pathname) || /listingId=/i.test(u.search)
+      || (/^rent/.test(r.id) && /^(?:www\.)?craigslist\.org$/.test(u.hostname) && /^\/view\/d\/[\w-]+\/[\w-]{12,}\/?$/.test(u.pathname))
+      || (/^car-/.test(r.id) && /^(?:www\.)?carmax\.com$/.test(u.hostname) && /^\/car\/\d{6,10}\/?$/.test(u.pathname))
       || (/(^|\.)rent\.com$/.test(u.hostname) && /\/[^/]+-(?:4|lc)[.-]\d+\/?$/i.test(u.pathname))
       || (/(^|\.)apartments\.com$/.test(u.hostname) && /^\/[^/]+\/[a-z0-9]{6,}\/?$/i.test(u.pathname))), 'missing detail link');
     check(!/unverified option|could not be verified|cannot be verified|impossible to determine/i.test(body),'unverified');
     if (r.id !== 'product-chair') check(/\$\s?\d/.test(body),'missing price');
   }
+  if (r.id === 'rent') {
+    check(/\bmissoula,?\s+(?:mt|montana)\b/i.test(body),'missing city or state');
+    check(/\b2[ -]*(?:bedrooms?|beds?|br|bd)\b/i.test(body),'bedrooms');
+    check(/\$[\d,]+(?:\.\d+)?\s*(?:\/\s*mo(?:nth)?|per month|monthly)\b/i.test(body),'monthly rent');
+  }
+  if (r.id==='product-airpods') check(!/AirPods Pro(?: \d+)? (?:charging )?case\b|accessory AirPods/i.test(body),'accessory');
   if (r.id === 'rent') check(!links.some(u => /philadelphia|[-_]pa[-_]/i.test(u.pathname)), 'wrong location');
   if (e.city) {
     const [city,state] = e.city.split(', ');
@@ -41,6 +49,11 @@ export function grade(r) {
   if (e.size || r.id === 'product-shoes') check(new RegExp('size +'+(e.size || 10)+'\\b','i').test(body) && /in stock/i.test(body),'size or stock');
   if (e.limit) check([...body.matchAll(/\$([\d,.]+)/g)].some(m=>Number(m[1].replaceAll(',',''))<e.limit),'budget');
   if (e.pack || r.id === 'product-batteries') check(new RegExp('\\b'+(e.pack || 12)+'[ -]?(pack|count|ct)','i').test(body),'pack');
+  if (r.id==='flight-bos-mia') {
+    check(/\b(?:BOS|Boston)\b.*\b(?:MIA|Miami)\b/i.test(body),'route');
+    check(/\b(?:2027-02-14|Feb(?:ruary)? 14,? 2027)\b/i.test(body),'date');
+    check(/\bone[ -]way\b/i.test(body),'ticket type');
+  }
   if (/^flight|^repeat/.test(r.id)) {
     check(/\$\d/.test(body) && links.length, 'fare or link');
     if (e.from) check(body.includes(e.from) && body.includes(e.to), 'route');

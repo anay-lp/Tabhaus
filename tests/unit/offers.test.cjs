@@ -262,3 +262,34 @@ test('short price questions route to research without turning purchases into loo
   assert.equal(heuristicPlan('buy the '+q,false)[0].agentType,'browser');
   assert.notEqual(heuristicPlan(q+' on this page',false)?.[0].agentType,'research');
 });
+
+test('rental evaluation recognizes an individual classified while rejecting searches and incomplete offers',async()=>{
+  const {grade}=await import('../eval/grade.mjs');
+  const url='https://www.craigslist.org/view/d/missoula-example/abcdefghijklmnop';
+  const row={id:'rent',status:'completed',output:'[Apartment]('+url+') $1195/month (2 bedrooms, Missoula, MT)'};
+  assert.deepEqual(grade(row).flags,[]);
+  for(const other of ['https://www.craigslist.org/search/area/missoula',url.replace('craigslist.org','craigslist.org.example.com')])
+    assert.ok(grade({...row,output:row.output.replace(url,other)}).flags.includes('missing detail link'));
+  for(const field of ['Missoula, MT','2 bedrooms','/month'])
+    assert.ok(grade({...row,output:row.output.replace(field,'')}).flags.length);
+});
+test('expired sale prices cannot enter the offer list',()=>{
+  const data={'@type':'Product',name:'Apple AirPods Pro',url,offers:{price:99,priceCurrency:'USD',priceValidUntil:'2001-02-01'}};
+  assert.deepEqual(offersFromJson([JSON.stringify(data)],url),[]);
+});
+test('an accessory is not a headset even if marked new and in stock',()=>{
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const check=name=>exactOffers('cheapest new airpods pro',url,[{name,url,price:'79',currency:'USD',availability:'InStock',condition:'NewCondition'}]);
+  assert.deepEqual(check('TUMI Mobile Accessory AirPods Pro Case in Gunmetal'),[]);
+  assert.deepEqual(check('AirPods Pro 3 Charging Case'),[]);
+  assert.equal(check('Apple AirPods Pro 3 with MagSafe Charging Case').length,1);
+});
+
+test('server flight markup requires selected trip type, matching airports and a consistent price',()=>{
+  const {flightMarkup,datedFare}=require('../../dist-service/researchAgent.js');
+  const q='cheapest one-way flight from Boston to Miami on February 14, 2027';
+  const html='<input value="Feb 14, 2027" aria-label="Departure"><span aria-label="Change ticket type."></span><span>One way</span><li><a aria-label="From 151 US dollars. Nonstop flight departing at 5:03 PM. Select flight"></a><span>BOS</span><span>MIA</span><b>$151</b></li>';
+  assert.equal(datedFare(q,flightMarkup(html)).price,151);
+  for(const changed of [html.replace('MIA','FLL'),html.replace('One way','Round trip'),html.replace('$151','$149'),html.replace('Feb 14','Feb 13')])
+    assert.equal(datedFare(q,flightMarkup(changed)),undefined);
+});
