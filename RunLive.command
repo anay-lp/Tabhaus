@@ -32,9 +32,7 @@ npm run build
 node --test tests/unit/offers.test.cjs
 failed=0
 node tests/eval/shippingFixture.mjs
-if [[ ${1:-} == --shopping ]]; then
-  AB_REPEAT_INVENTORY=1 TABHAUS_SHOW_RESEARCH=1 AB_VERIFY_TARGET=1 node tests/eval/inventory.mjs || failed=1
-else
+if [[ ${1:-} != --shopping ]]; then
   AB_VERIFY_TARGET=1 node tests/eval/inventory.mjs || failed=1
 fi
 echo "Checking local model $AB_MODEL"

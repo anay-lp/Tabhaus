@@ -230,20 +230,28 @@ for (const task of tasks) {
       // Only count navigations in the visible extension browser. Internal
       // fetches and separate browser instances cannot satisfy this check.
       const visits=[];
-      const record=response=>{
-        const request=response.request();
-        if (!response.ok() || !request.isNavigationRequest() || !response.url().startsWith('https://')) return;
-        const frame=request.frame();
-        if (frame.parentFrame()) return;
-        visits.push({page:frame.page(),url:new URL(response.url())});
+      const record=frame=>{
+        if(frame.parentFrame() || !frame.url().startsWith('https://')) return;
+        const last=visits.at(-1);
+        if(last?.page===frame.page() && last.url.href===frame.url()) return;
+        visits.push({page:frame.page(),url:new URL(frame.url())});
       };
-      if (audit) app.ctx.on('response',record);
-      const answer=await run(app,task).finally(()=>app.ctx.off('response',record));
+      const listeners=new Set();
+      const watch=page=>{page.on('framenavigated',record);listeners.add(page)};
+      if (audit) {
+        app.ctx.on('page',watch);
+        app.ctx.pages().forEach(watch);
+      }
+      const answer=await run(app,task).finally(()=>{
+        app.ctx.off('page',watch);
+        for(const page of listeners) page.off('framenavigated',record);
+      });
       if (audit) {
         const pages=new Set([...app.out.slice(offset).join('').matchAll(/LIVE_DOC ([a-f0-9]{64})/g)].map(m=>m[1]));
-        const {listingSeeds,listingPlan}=require(path.join(ROOT,'dist-service/researchAgent.js'));
+        const {listingSeeds,listingPlan,storeKey}=require(path.join(ROOT,'dist-service/researchAgent.js'));
         const seed=listingPlan(task.prompt)?.terms && listingSeeds(task.prompt)[0];
-        const key=u=>createHash('sha256').update(u.origin+u.pathname+(seed ? u.search : '')).digest('hex');
+        const key=u=>createHash('sha256').update(seed ? storeKey(u.href) : u.origin+u.pathname).digest('hex');
+        let evidence=true;
         if(seed) {
           pages.clear();
           const search=new URL(seed.url);
@@ -252,13 +260,21 @@ for (const task of tasks) {
           if(index>=0) for(const v of visits.slice(index+1)) {
             if(v.page===visits[index].page && v.url.origin===search.origin && v.url.pathname!==search.pathname) pages.add(key(v.url));
           }
+          const path=index<0?[]:visits.slice(index).filter(v=>v.page===visits[index].page).map(v=>key(v.url));
+          const rows=[...answer.output.matchAll(/\]\((https:\/\/[^)\s]+)\)[^\n]*? for \$([\d,.]+)/g)].map(m=>({
+            key:key(new URL(m[1])),cents:Math.round(Number(m[2].replaceAll(',',''))*100)
+          }));
+          const report=require('./storeAudit.cjs').storeAudit(app.out.slice(offset).join(''),path,rows);
+          answer.storeAudit=report;
+          evidence=report.ok && rows.length===(answer.output.match(/\]\(https:\/\//g)||[]).length;
+          console.log('Purchase evidence',task.id,JSON.stringify(report));
           console.log('Visible store search',task.id,index>=0,'distinct detail paths',pages.size);
         }
         const links=[...answer.output.matchAll(/\]\((https:\/\/[^)\s]+)/g)].flatMap(m=>{
           try {const u=new URL(m[1]);return [key(u)]} catch {return []}
         });
         console.log('AUDIT',task.id,answer.status,'documents',pages.size,'linked paths read',new Set(links.filter(h=>pages.has(h))).size,'searches',answer.log.filter(l=>l.startsWith('action: Searching:')).length);
-        const verified=answer.status==='completed' && /^\*\*(?:Lowest prices among|One verified listing|Lowest advertised monthly rents)/.test(answer.output) &&
+        const verified=evidence && answer.status==='completed' && /^\*\*(?:Lowest prices among|One verified listing|Lowest advertised monthly rents)/.test(answer.output) &&
           links.length>0 && (seed ? links.every(h=>pages.has(h)) : links.some(h=>pages.has(h))) && /\$[\d,]+/.test(answer.output);
         answer.verified=verified;
         console.log('Evidence check',task.id,verified?'verified listing':'missing verified listing');

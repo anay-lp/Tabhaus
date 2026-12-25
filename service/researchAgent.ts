@@ -156,11 +156,12 @@ async function searchInWindow(url: string, signal: AbortSignal,owned?:WebContent
   const search=async (tab:WebContents)=>{
     await Promise.race([tab.loadURL(url), sleep(12_000, signal)]);
     for (let i = 0; i < 8 && !signal.aborted && !tab.isDestroyed(); i++) {
-      if (owned && await safeExecute<string>(tab,'location.origin')!==new URL(url).origin) {
+      if (owned && !await safeExecute<boolean>(tab,`location.origin===${JSON.stringify(new URL(url).origin)} &&
+        new URL(location.href).searchParams.get('q')===${JSON.stringify(new URL(url).searchParams.get('q'))}`)) {
         await sleep(600,signal);
         continue;
       }
-      const raw = (await safeExecute<SearchHit[]>(tab, `Array.from(document.querySelectorAll('a[data-testid="result-title-a"], li.b_algo h2 a, a.result__a')).map((a) => ({ title: a.innerText.trim(), url: a.href }))`, 3000)) ?? [];
+      const raw = (await safeExecute<SearchHit[]>(tab, `Array.from(document.querySelectorAll('a[data-testid="result-title-a"], li.b_algo h2 a, a.result__a')).filter(a=>a.getClientRects().length && getComputedStyle(a).visibility!=='hidden').map((a) => ({ title: a.innerText.trim(), url: a.href }))`, 3000)) ?? [];
       const hits = parseSearchHtml(raw.map((h) => `<a class="result__a" href="${h.url.replace(/&/g, '&amp;').replace(/"/g, '%22')}">${h.title.replace(/</g, '&lt;')}</a>`).join(''));
       if (hits.length) return hits;
       await sleep(600, signal);
@@ -443,35 +444,88 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
 
 // Keep all variant and search parameters. Ignore only tracking fields and
 // differences in encoding or ordering introduced by the browser.
-export function sameStoreAddress(a:string,b:string) {
-  if (!webAddress(a) || !webAddress(b)) return false;
-  const normalize=(raw:string)=>{
+export function storeKey(raw:string) {
+    if (!webAddress(raw)) return "";
     const u=new URL(raw);
     u.hash='';
     for (const k of [...u.searchParams.keys()]) if (/^(utm_.*|clkid|athbdg)$/i.test(k)) u.searchParams.delete(k);
     u.searchParams.sort();
     return u.href;
-  };
-  return normalize(a)===normalize(b);
+}
+export function sameStoreAddress(a:string,b:string) {
+  return !!storeKey(a) && storeKey(a)===storeKey(b);
+}
+
+export function storeSearchMatches(current:string,seed:string) {
+  if (!webAddress(current) || !webAddress(seed)) return false;
+  const actual=new URL(current),expected=new URL(seed);
+  return actual.origin===expected.origin && actual.pathname===expected.pathname &&
+    [...expected.searchParams].every(([k,v])=>actual.searchParams.getAll(k).length===1 && actual.searchParams.get(k)===v);
+}
+
+// Use the retailer's visible search control when it is unambiguous. Only
+// submit this task's query on the requested origin, never an account form.
+async function enterStoreSearch(tab:WebContents,seed:string,query:string,signal:AbortSignal) {
+  const origin=new URL(seed).origin;
+  await tab.loadURL(origin+'/');
+  for (let i=0;i<24 && !tab.isDestroyed() && !signal.aborted;i++) {
+    await sleep(250,signal);
+    const focused=await safeExecute<boolean>(tab,`(()=>{
+      if (location.origin!==${JSON.stringify(origin)} || location.pathname!=='/') return false;
+      const fields=Array.from(document.querySelectorAll('input[type=search],input[role=searchbox],input[name=q],input[id=search],input[placeholder*="search" i]'))
+        .filter(e=>e.getClientRects().length && ['text','search'].includes(e.type) && !e.disabled && !e.readOnly &&
+          (!e.form || (!e.form.querySelector('input[type=password]') && e.form.method==='get' && new URL(e.form.action).origin===location.origin)));
+      if(fields.length!==1) return false;
+      fields[0].focus(); fields[0].select();
+      return document.activeElement===fields[0];
+    })()`);
+    if(focused!==true) continue;
+    await tab.insertText(query);
+    if (!await safeExecute<boolean>(tab,`location.origin===${JSON.stringify(origin)} &&
+        document.activeElement instanceof HTMLInputElement && document.activeElement.value===${JSON.stringify(query)}`)) return false;
+    tab.sendInputEvent({type:'keyDown',keyCode:'Enter'});
+    tab.sendInputEvent({type:'keyUp',keyCode:'Enter'});
+    return true;
+  }
+  return false;
 }
 
 /** Reads one page in a temporary browser context that has none of the user's cookies or logins. */
-export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp, flightTopic?:string, waitFor?:'listing'|'product', owned?:WebContents): Promise<ResearchSource | null> {
+export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp, flightTopic?:string, waitFor?:'listing'|'product', owned?:WebContents, searchQuery?:string): Promise<ResearchSource | null> {
   if (signal.aborted || !safeHttpUrl(url)) return null;
   const storefront=waitFor==='product' || waitFor==='listing';
   const read=async (tab:WebContents):Promise<ResearchSource|null> => {
     const isolated=owned ? undefined : tab as HeadlessTab;
+    const matches=(value:string)=>sameStoreAddress(value,url) || (waitFor==='listing' && storeSearchMatches(value,url));
     const onAbort = () => void isolated?.close();
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       if (owned) {
         // tabs.update resolves before navigation. Never read the preceding document.
-        await tab.loadURL(url);
+        // Follow the displayed result when still on the listing page. Other
+        // comparisons use the exact hrefs already collected from that page.
+        const submitted=waitFor==='listing' && searchQuery && typeof tab.insertText==='function' &&
+          await enterStoreSearch(tab,url,searchQuery,signal);
+        const followed=waitFor==='product' && await safeExecute<boolean>(tab,`(()=>{
+          const target=${JSON.stringify(url)};
+          const a=Array.from(document.links).find(el=>el.href===target && !el.download &&
+            el.origin===location.origin && (!el.target || el.target==='_self') &&
+            el.getClientRects().length && !el.closest('form,header,nav,footer'));
+          if (!a) return false;
+          a.scrollIntoView({block:'center'});
+          a.click();
+          return true;
+        })()`);
+        if (!submitted && followed!==true) await tab.loadURL(url);
         let arrived=false;
         for (let i=0;i<60 && !signal.aborted && !tab.isDestroyed();i++) {
           await sleep(250,signal);
           const current=await safeExecute<string>(tab,"document.readyState==='loading'?'':location.href",1000);
-          if (current && sameStoreAddress(current,url)) { arrived=true; break; }
+          if (current && matches(current)) {
+            // SPA links can change location while still displaying the listing.
+            if (followed===true && !await safeExecute<boolean>(tab,"!!document.querySelector('main h1,[role=main] h1')")) continue;
+            arrived=true; break;
+          }
         }
         if (!arrived) return null;
       } else await Promise.race([tab.loadURL(url), sleep(14_000, signal)]);
@@ -609,7 +663,8 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               }
             }
             const hrefs = Array.from(new Set(Array.from(document.querySelectorAll('a[href]'))
-              .filter(a => !a.closest('header, footer, nav')).map(a => a.href)
+              .filter(a => !a.closest('header, footer, nav') && (!${!!owned} ||
+                (a.getClientRects().length && getComputedStyle(a).visibility!=='hidden'))).map(a => a.href)
               .filter(u => u.startsWith('https://') && u.length <= 600))).slice(0, 800);
             const options = location.hostname==='www.reebok.com' ? Array.from(document.scripts)
               .filter(s=>!s.src && s.text.length<100000 && s.text.includes('selectedOptions:'))
@@ -729,7 +784,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
         }
         // In an isolated context only, inspect the shipping tab when the
         // default pickup store has different stock. Never submit a form.
-        if (owned && !sameStoreAddress(tab.getURL(),url)) return null;
+        if (owned && !matches(tab.getURL())) return null;
         if (owned && waitFor==='product' && !checkedShipping && page?.panel && !page.panel.shipping) {
           checkedShipping=!!await safeExecute<boolean>(tab,`(()=>{
             const choices=Array.from(document.querySelectorAll('main button,[role="main"] button')).filter(b=>
@@ -778,7 +833,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       // The posting's own data goes first in its text, where the notes and the date check can see it.
       const head = job ? `Posting data: ${job.title}${job.company ? ` at ${job.company}` : ''}${job.datePosted ? `, posted ${job.datePosted}` : ''}${job.remote ? ', remote' : ''}${job.place ? `, ${job.place}` : ''}${job.experience ? `, experience: ${job.experience}` : ''}\n` : '';
       if (owned && (signal.aborted || tab.isDestroyed() ||
-        !sameStoreAddress(await safeExecute<string>(tab,'location.href') || '',url))) return null;
+        !matches(await safeExecute<string>(tab,'location.href') || ''))) return null;
       const hrefs = page.hrefs || [];
       const offers = offersFromJson(page.blocks ?? [], tab.getURL() || url, hrefs);
       if (page.options?.length) bindStoreSizes(tab.getURL() || url,offers,page.options);
@@ -1532,10 +1587,13 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   const plan = listingPlan(topic);
   if (!plan || o.signal.aborted) return [];
   const urls = new Set<string>();
+  const observed=new Set([...pages.flatMap(p=>p.detailUrls || []),...hits.map(h=>h.url)].map(storeKey));
+  const paths=new Set<string>();
   const hints=new Map<string,number>();
   const unlabeled = new Set<string>();
   const add = (u:string, label:string) => {
     if (detailKind(u)!==plan.kind || !webAddress(u) || pages.some(p=>p.url===u)) return;
+    if (o.storeTab && (!observed.has(storeKey(u)) || new URL(u).origin!==new URL(listingSeeds(topic)[0].url).origin)) return;
     if (plan.kind==='car' && /^(?:www\.)?carmax\.com$/.test(new URL(u).hostname)) {
       urls.add(u.split('?')[0]);
       return;
@@ -1583,7 +1641,7 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
     if (key.hostname==='www.apple.com') key.search='';
     key.hash='';
     const matching=detailLead(topic,p);
-    if (matching && plan.terms && !p.inventoryBlocked && !p.offers?.some(o=>o.url.split('?')[0]===p.url.split('?')[0])) {
+    if (matching && !o.storeTab && plan.terms && !p.inventoryBlocked && !p.offers?.some(o=>o.url.split('?')[0]===p.url.split('?')[0])) {
       const evidence=listingEvidence(p.url,p.title,plan.terms,pages.filter(source=>!isBlockedPage(source)));
       if (evidence.length && sameItem(evidence[0].name,p.title)) p={...p,offers:evidence};
     }
@@ -1605,10 +1663,15 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
     const batch=comparisonQueue(available,hints,12,36-opened.size,unlabeled);
     await pool(batch,o.storeTab ? 1 : 3,async u=>{
       if (o.signal.aborted) return;
+      if (o.storeTab) {
+        const key=storeKey(u);
+        if (paths.has(key)) return;
+        paths.add(key);
+      }
       opened.add(u);
       if (o.storeTab) {
         if (o.storeTab.isDestroyed()) throw Error('Shopping tab closed');
-        if (new URL(u).origin!==new URL(listingSeeds(topic)[0].url).origin) return;
+
         o.progress('Checking product '+opened.size+' on '+new URL(u).hostname);
         o.log('action','Checking product: '+new URL(u).pathname);
       }
@@ -1634,6 +1697,11 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   if (o.signal.aborted) throw Error('Aborted');
   o.log('action','Detail pages opened: '+opened.size+', matching offers: '+checked.length);
   const ranked=rankedOffers(checked);
+  if (o.storeTab) {
+    const distinct=new Map<string,Offer>();
+    for (const item of ranked) if (paths.has(storeKey(item.url)) && !distinct.has(storeKey(item.url))) distinct.set(storeKey(item.url),item);
+    return [...distinct.values()];
+  }
   o.log('action','Comparison: '+ranked.length+' verified, '+(urls.size-opened.size)+' candidate pages not checked');
   return ranked;
 }
@@ -1656,7 +1724,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   if (o.storeTab && seed && plan?.terms) {
     o.progress('Searching '+new URL(seed.url).hostname);
     o.log('action','Searching: '+plan.query);
-    const page=await readPageIsolated(seed.url,o.signal,undefined,undefined,'listing',o.storeTab);
+    const page=await readPageIsolated(seed.url,o.signal,undefined,undefined,'listing',o.storeTab,plan.query);
     const searchPage=page && !isBlockedPage(page) ? page : null;
     const hits:SearchHit[]=[];
     if (!searchPage?.detailUrls?.length && !o.signal.aborted && !o.storeTab.isDestroyed()) {

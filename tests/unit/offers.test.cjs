@@ -489,3 +489,25 @@ test('visible navigation accepts normalized searches but rejects another variant
   assert.ok(!sameStoreAddress('https://shop.example/p/mug?size=8','https://shop.example/p/mug?size=12'));
   assert.ok(!sameStoreAddress('https://shop.example/p/mug','https://other.example/p/mug'));
 });
+
+test('a store answer needs a discovered, freshly visited link and matching live price',()=>{
+  const {storeAudit}=require('../eval/storeAudit.cjs');
+  const trace='STORE_LINKS search lamp,bulb\nSTORE_STOCK lamp 1249';
+  const path=['search','lamp'];
+  const item={key:'lamp',cents:1249};
+  assert.ok(storeAudit(trace,path,[item]).ok);
+  for(const [events,visits,rows] of [
+    [trace,path,[item,item]], [trace,[...path,'lamp'],[item]], [trace,path,[{...item,cents:1250}]],
+    [trace,['lamp','search'],[item]], [trace,['search','bulb'],[item]],
+    ['STORE_STOCK lamp 1249',path,[item]], ['STORE_LINKS search lamp',path,[item]],
+    [trace+'\nSTORE_STOCK lamp 1499',path,[item]]
+  ]) assert.equal(storeAudit(events,visits,rows).ok,false);
+});
+
+test('visible retailer route preserves the requested query and rejects competing query parameters',()=>{
+  const {storeSearchMatches}=require('../../dist-service/researchAgent.js');
+  const seed='https://goods.example/search?q=wool%20socks';
+  assert.ok(storeSearchMatches(seed+'&source=box',seed));
+  for(const wrong of [seed+'&q=shoes',seed.replace('socks','hat'),seed.replace('goods','other')])
+    assert.equal(storeSearchMatches(wrong,seed),false);
+});
