@@ -1,3 +1,5 @@
+import {readFileSync} from 'node:fs';
+const wordingRun=process.argv.includes('--wording') || (process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')).head_commit?.message?.startsWith('[wording]'));
 // Only the parent process has access to the Google credential.
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -96,7 +98,7 @@ const server=http.createServer(async(req,res)=>{
   }
 });
 server.listen(0,'127.0.0.1',()=>{
-  const child=spawn(process.execPath,['tests/eval/realWorld.mjs','product-airpods','product-shoes','rent','car-f150-2023','flight-bos-mia'],{
+  const child=spawn(process.execPath,['tests/eval/realWorld.mjs',...(wordingRun ? ['--wording'] : ['product-airpods','product-shoes','rent','car-f150-2023','flight-bos-mia'])],{
     stdio:'inherit',env:{...process.env,AB_REQUIRE_EVIDENCE:'1',AB_MODEL:model,AB_BASE_URL:'http://127.0.0.1:'+server.address().port+'/v1',AB_PROXY_TOKEN:token}});
   child.once('exit',code=>{
     server.close();

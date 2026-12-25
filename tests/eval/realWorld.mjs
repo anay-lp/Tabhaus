@@ -1,3 +1,6 @@
+import { wording } from './wording.mjs';
+import { createHash } from 'node:crypto';
+const audit=process.argv.includes('--wording');
 // Real-world tasks on live websites with a real local model, for a person to judge.
 //
 //   AB_MODEL=gemma4:26b-a4b-it-qat node tests/eval/realWorld.mjs            all tasks
@@ -73,7 +76,7 @@ async function start() {
   const { bridgeAddress } = require(path.join(ROOT, 'dist-service/platform.js'));
   const address = bridgeAddress(userData);
   const env = { ...process.env, AGENT_BROWSER_TEST: '1', AGENT_BROWSER_USER_DATA: userData, AGENT_BROWSER_BRIDGE: profile, TABHAUS_KEYSTORE: 'file', TABHAUS_BROWSER: BROWSER };
-  const proc = spawn(process.execPath, [path.join(ROOT, 'dist-service/main.js'), '--background'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(process.execPath, [...(audit ? ['--require',path.join(ROOT,'tests/eval/observe.cjs')]:[]),path.join(ROOT, 'dist-service/main.js'), '--background'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = [];
   proc.stdout.on('data', (d) => out.push(String(d)));
   proc.stderr.on('data', (d) => out.push(String(d)));
@@ -209,7 +212,7 @@ const only = process.argv.slice(2);
 const suite = [...TASKS, ...extended];
 const selected = only.includes('--all') ? suite : only.length ? suite.filter(t => only.includes(t.id)) : TASKS;
 const shard = process.env.AB_SHARD;
-const tasks = shard === undefined ? selected : selected.filter((_,i) => i % 4 === Number(shard));
+const tasks = audit ? wording : shard === undefined ? selected : selected.filter((_,i) => i % 4 === Number(shard));
 if (!tasks.length) throw new Error('No matching cases');
 const dir = path.join(ROOT, 'tests/eval/results');
 fs.mkdirSync(dir, { recursive: true });
@@ -220,7 +223,19 @@ for (const task of tasks) {
   let app = await start();
   try {
     console.log(`\n=== ${task.id}: ${task.prompt}`);
-    const once = () => run(app, task);
+    const once = async () => {
+      const offset=app.out.length;
+      const answer=await run(app,task);
+      if (audit) {
+        const pages=new Set([...app.out.slice(offset).join('').matchAll(/LIVE_DOC ([a-f0-9]{64})/g)].map(m=>m[1]));
+        const links=[...answer.output.matchAll(/\]\((https:\/\/[^)\s]+)/g)].flatMap(m=>{
+          try {const u=new URL(m[1]);return [createHash('sha256').update(u.origin+u.pathname).digest('hex')]} catch {return []}
+        });
+        console.log('AUDIT',task.id,answer.status,'documents',pages.size,'linked paths read',new Set(links.filter(h=>pages.has(h))).size,'searches',answer.log.filter(l=>l.startsWith('action: Searching:')).length);
+        if(task.repeat) console.log('Replay sample:',answer.output.slice(0,350));
+      }
+      return answer;
+    };
     const twice = async () => {
       const a = await once();
       const b = await once();
