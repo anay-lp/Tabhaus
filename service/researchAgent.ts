@@ -384,7 +384,7 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
     const to=new URL(next,response.url);
     if (flights) log?.('action','Page evidence: flight redirect '+(to.origin!==u.origin ? 'external' : to.pathname.startsWith('/travel/flights') ? 'results' : 'outside results'));
     if (to.origin!==u.origin || to.username || to.password ||
-        !(flights ? /^\/travel\/flights(?:\/search)?\/?$/.test(to.pathname) :
+        !(flights ? /^\/travel\/flights(?:\/|$)/.test(to.pathname) :
           vehicle ? to.pathname.startsWith('/cars-for-sale/') : to.pathname===u.pathname)) break;
     await response.body?.cancel();
     response=await get(to);

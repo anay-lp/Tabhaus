@@ -14,14 +14,18 @@ async function infer(body, attempts=5) {
   const prompt = body.messages.map(m => m.role + ': ' + (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n\n');
   const schema = body.response_format?.json_schema?.schema;
   const suffix = schema ? '\nReturn only JSON matching this schema: ' + JSON.stringify(schema) : '';
+  // Stay below the local model client's timeout, including retry waits.
+  const deadline=Date.now()+(attempts===8 ? 360000 : 165000);
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (blocked || ++count > 120) throw Error('Diagnostic request limit reached');
     const at = Math.max(next,Date.now());
     next = at + 6500;
     await sleep(at - Date.now());
+    const remaining=deadline-Date.now();
+    if (remaining<1000) throw new DOMException('Retry window expired','TimeoutError');
     let r,data;
     try {
-      r = await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),
+      r = await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(Math.min(60000,remaining)),
         headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
         body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt+suffix}]}],
           generationConfig:{thinkingConfig:{thinkingLevel:'minimal'},temperature:body.temperature ?? 0.1,maxOutputTokens:Math.max(512,body.max_tokens || 1024)}})});
@@ -44,7 +48,9 @@ async function infer(body, attempts=5) {
     }
     if (([502,503,504].includes(r.status) && attempt+1<attempts) || (r.status===429 && attempt<2)) {
       const retry = data.error?.details?.find(x=>x.retryDelay)?.retryDelay;
-      await sleep(1000*Math.min(65,Math.max(parseFloat(retry)||0,Number(r.headers.get('retry-after'))||0,r.status===429 ? 15*(attempt+1) : 5*2**attempt)));
+      const delay=1000*Math.max(parseFloat(retry)||0,Number(r.headers.get('retry-after'))||0,r.status===429 ? 15*(attempt+1) : Math.min(25,5*2**attempt));
+      if (Date.now()+delay>=deadline) throw Error('Gemma HTTP '+r.status+' retry exceeds request window');
+      await sleep(delay);
       continue;
     }
     if ([401,403,429].includes(r.status)) blocked=true;
@@ -62,7 +68,7 @@ try {
   if (blocked || !/Gemma HTTP (502|503|504)|TimeoutError/.test(err.name+' '+err.message)) throw err;
   console.warn('Gemma temporarily unavailable. Continuing live page checks with no substitute model.');
   outage=true;
-  retryAt=Date.now()+60000;
+  retryAt=Date.now()+30000;
 }
 const server=http.createServer(async(req,res)=>{
   if (req.method!=='POST' || req.url!=='/v1/chat/completions' || req.headers.authorization!=='Bearer '+token || req.headers.origin) return res.writeHead(403).end();
@@ -75,7 +81,8 @@ const server=http.createServer(async(req,res)=>{
       unavailable++;
       return res.writeHead(503).end('Gemma service unavailable');
     }
-    const content=await infer(body,outage ? 2 : 5);
+    const content=await infer(body,7);
+    if (res.destroyed) { unavailable++; return; }
     replies++;
     outage=false;
     res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',content}}]}));
@@ -83,7 +90,7 @@ const server=http.createServer(async(req,res)=>{
     unavailable++;
     if (/Gemma HTTP (502|503|504)|TimeoutError/.test(e.name+' '+e.message)) {
       outage=true;
-      retryAt=Date.now()+60000;
+      retryAt=Date.now()+30000;
     }
     res.writeHead(502).end(e.message);
   }
