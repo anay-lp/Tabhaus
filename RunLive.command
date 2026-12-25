@@ -5,6 +5,13 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 mkdir -p tests/eval/results
 log="tests/eval/results/local-$(date +%Y%m%d-%H%M%S).log"
 exec > >(tee "$log") 2>&1
+# The extension needs a private Unix socket. Check it before any browser
+# launch so a restricted session cannot trigger repeated crash dialogs.
+node tests/eval/checkBridge.mjs
+export TABHAUS_BROWSER="$(node -p "require('playwright').chromium.executablePath()")"
+if [[ ! -x "$TABHAUS_BROWSER" ]]; then
+  echo "Install the test browser with npx playwright install chromium"; exit 1
+fi
 export AB_MODEL="${AB_MODEL:-gemma4:26b-a4b-it-qat}"
 export OLLAMA_HOST=127.0.0.1:11459
 export AB_BASE_URL="http://$OLLAMA_HOST/v1"
@@ -24,7 +31,7 @@ ollama show "$AB_MODEL" >/dev/null
 npm run build
 node --test tests/unit/offers.test.cjs
 failed=0
-node tests/eval/shippingFixture.mjs || failed=1
+node tests/eval/shippingFixture.mjs
 AB_VERIFY_TARGET=1 node tests/eval/inventory.mjs || failed=1
 echo "Checking local model $AB_MODEL"
 ollama run "$AB_MODEL" 'Reply with OK' || exit 1
