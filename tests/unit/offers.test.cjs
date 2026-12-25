@@ -218,3 +218,10 @@ test('monthly classifieds require matching bedrooms and keep estimated costs sep
   for(const text of [p.text.replace('2br','1br'),p.text.replace('monthly','weekly'),p.text+' already rented',p.text.replace('995.00','1200.00')])
     assert.deepEqual(rentalFromPage({...p,text}),[]);
 });
+test('dated flight fallback preserves airports, day and direction without inventing a fare',()=>{
+  const {datedFlightSearch}=require('../../dist-service/researchAgent.js');
+  const q='find the cheapest one-way flight from Boston to Miami on February 14, 2027';
+  assert.match(datedFlightSearch(q),/\/BOS-MIA\/2027-02-14\?sort=price_a/);
+  for(const other of [q.replace('Boston','New York City'),q.replace('one-way','round trip'),q.replace('flight','nonstop flight')])
+    assert.equal(datedFlightSearch(other),'');
+});

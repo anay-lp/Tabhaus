@@ -306,7 +306,7 @@ export function directSources(question: string): SearchHit[] {
     hits.push({
       title: 'Google Flights search',
       url: `https://www.google.com/travel/flights?q=${encodeURIComponent(q.slice(0, 200))}&hl=en&curr=USD`,
-      about: `Live Google Flights results for "${q.slice(0, 200)}"${day ? `, departing ${day}` : ''}. Every fare on it is for that route and date.`,
+      about: `Live Google Flights results for "${q.slice(0, 200)}"${day ? `, departing ${day}` : ''}. Check the displayed route and dates before using any fare.`,
     });
   }
   const hotel = /\b(?:hotels?|motels?|places? to stay|lodging)\s+(?:in|near|around)\s+(.+?)(?=\s+(?:for|on|from|with|that|under|between|tonight|this|next)\b|[,.?!]|$)/i.exec(q);
@@ -743,6 +743,20 @@ async function linkItems(topic: string, answer: string, used: ResearchSource[], 
 }
 
 // A results page is never an individual bookable fare.
+// Provide a second dated search only for unambiguous one-way airport pairs.
+export function datedFlightSearch(topic:string) {
+  if (!/\bone[ -]way\b/i.test(topic) || /\b(?:round[ -]trip|return|via|multi[ -]city|non[ -]?stop|direct)\b/i.test(topic)) return '';
+  const days=datesIn(topic);
+  const route=/\bfrom\s+([a-z ]+?)\s+to\s+([a-z ]+?)\s+on\b/i.exec(topic);
+  if (!route || days.length!==1) return '';
+  const airports:Record<string,string>={boston:'BOS',miami:'MIA',atlanta:'ATL',denver:'DEN',seattle:'SEA',orlando:'MCO',
+    'los angeles':'LAX','san francisco':'SFO','san diego':'SAN','las vegas':'LAS',charlotte:'CLT',raleigh:'RDU'};
+  const code=(city:string)=>airports[city.toLowerCase()] || (/^[A-Z]{3}$/.test(city) ? city : '');
+  const from=code(route[1]),to=code(route[2]);
+  if (!from || !to || from===to) return '';
+  return ' [Search '+from+' to '+to+' on '+days[0]+' with KAYAK](https://www.kayak.com/flights/'+from+'-'+to+'/'+days[0]+'?sort=price_a)';
+}
+
 export function flightResults(topic: string, answer: string, url: string) {
   const nonstop = /\bnon[ -]?stop\b/i.test(topic);
   const miami = /\bto (?:miami|MIA)\b/i.test(topic);
@@ -1043,6 +1057,8 @@ function classifiedsRent(p:ResearchSource):Offer[] {
 // A posted price can still be useful when the requested variant's stock is unknown.
 export function postedPrice(topic:string,p:ResearchSource):string {
   if (!detailLead(topic,p) || detailKind(p.url)!=='product') return '';
+  const generation=/airpods pro\s+(\d+)/i.exec(topic)?.[1];
+  if (generation && generation!==/airpods pro\s+(\d+)/i.exec(p.title)?.[1]) return '';
   const page=new URL(p.url);
   const matches=(p.offers||[]).filter(x=>{
     if (!webAddress(x.url)) return false;
@@ -1281,7 +1297,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   const liveFlight=route && pages[picked.indexOf(route)];
   if (route && departure && (!liveFlight || !datesIn(liveFlight.text).includes(departure) ||
       (/\bone[ -]way/i.test(topic) && !/\bone[ -]way/i.test(liveFlight.text)))) {
-    return {output:'I couldn’t verify a live fare for the requested date. [Check the route and dates on Google Flights]('+route.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+').', sources:[]};
+    return {output:'I couldn’t verify a live fare for the requested date. [Check the route and dates on Google Flights]('+route.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+').'+datedFlightSearch(topic), sources:[]};
   }
   // Cars.com often shows a human check: look at Autotrader instead, and read CarGurus results by code too.
   let instead = '';
