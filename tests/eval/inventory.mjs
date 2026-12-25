@@ -18,7 +18,7 @@ try {
       read:!!page, links:page?.detailUrls?.length, offers:offers.length,
       priced:offers.filter(o=>o.price && o.currency==='USD').length,
       stocked:offers.filter(o=>o.availability==='InStock').length,
-      verified:page && exactOffers('in stock',page.url,offers,[]).length
+      verified:page && exactOffers('in stock',page.url,offers,[['helmet'],['helmet'],['helmet'],['headphones'],['running','shoes'],['airpods']][index]).length
     }));
   }
 } finally { await closeHeadless(); }

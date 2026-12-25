@@ -215,7 +215,7 @@ export function rankedOffers(offers:Offer[]){
 }
 
 export interface StockPanel {
-  name:string; prices:string[]; status:string; condition:string; enabled:boolean;
+  name:string; prices:string[]; status:string; condition:string; enabled:boolean; blocked?:boolean;
 }
 export function visibleOffer(url:string,p?:StockPanel):Offer[] {
   if (!p?.enabled || !p.name || detailKind(url)!=='product' || !/^(?:in stock|available for shipping)$/i.test(p.status.trim())) return [];

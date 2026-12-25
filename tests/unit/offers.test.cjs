@@ -396,3 +396,15 @@ test('retailer cards must agree on one exact destination and respect stock and c
     }
   }
 });
+
+test('unlisted retailer domains constrain both wording and advertised price',()=>{
+  const {listingPlan,postedPrice}=require('../../dist-service/researchAgent.js');
+  const topic='Find the cheapest folding wagon at gearhut.shop under $80';
+  assert.deepEqual(listingPlan(topic),listingPlan('Lowest price for a folding wagon from www.gearhut.shop under $80'));
+  assert.deepEqual(listingPlan(topic).terms,['folding','wagon']);
+  const url='https://gearhut.shop/product/dune',title='Dune Folding Wagon';
+  const read=(url,price)=>postedPrice(topic,{title,url,text:title,offers:[{url,name:title,price,currency:'USD'}]});
+  assert.match(read(url,'62.50'),/62\.5/);
+  assert.equal(read(url,'80'),'');
+  assert.equal(read('https://gearhut.shop.example/product/dune','1'),'');
+});

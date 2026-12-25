@@ -628,6 +628,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               const state=states.length ? [...new Set(states)].join(' ') : '';
               const selectable=area.querySelector('select[name*="size" i],input[name*="size" i],input[name*="color" i]');
               panel={name:titles[0].innerText.trim().slice(0,200),prices:prices.slice(0,20),status:state,condition,
+                blocked:!!selectable || controls.some(c=>c.matches(':disabled,[aria-disabled=true]')),
                 enabled:!selectable && controls.length===1 && !controls[0].matches(':disabled,[aria-disabled=true]')};
             }
             return { hrefs, blocks, options, flightView, panel, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
@@ -638,7 +639,8 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       // Search pages draw their results a few seconds after loading.
       const readyForListing=()=>{
         if (!page) return false;
-        if (waitFor==='listing') return page.hrefs.filter(h=>!!detailKind(h)).length>=3;
+        if (waitFor==='listing') return page.hrefs.filter(h=>!!detailKind(h)).length>=3 &&
+          (!page.hrefs.some(h=>detailKind(h)==='product') || offersFromJson(page.blocks,tab.getURL() || url).some(o=>dollars(o.price)>0));
         if (waitFor==='product') return !!visibleOffer(tab.getURL() || url,page.panel).length ||
           offersFromJson(page.blocks,tab.getURL() || url).some(o=>o.url.split('?')[0]===(tab.getURL() || url).split('?')[0] && o.availability && o.currency==='USD' && dollars(o.price)>0);
         return page.flightView && flightTopic ? !!datedFare(flightTopic,page.flightView) : !!ready?.test(page.text);
@@ -677,7 +679,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
           local[0].availability=visible.availability;
       }
       const facts = offers.slice(0, 10).map(({url: _, ...data}) => JSON.stringify(data)).join('\n');
-      return { inventoryBlocked:!!page.panel && (/out of stock|sold out|unavailable/i.test(page.panel.status) || !!page.panel.prices.length || !!page.panel.condition), flightView:page.flightView, detailUrls:hrefs.filter(u=>safeHttpUrl(u) && detailKind(u)), offers, title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + (facts ? facts + '\n' : '') + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')), items: (page.items ?? []).filter((x) => !!safeHttpUrl(x.url)) };
+      return { inventoryBlocked:!!page.panel && (/out of stock|sold out|unavailable/i.test(page.panel.status) || !!page.panel.prices.length || !!page.panel.condition || !!page.panel.blocked), flightView:page.flightView, detailUrls:hrefs.filter(u=>safeHttpUrl(u) && detailKind(u)), offers, title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + (facts ? facts + '\n' : '') + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')), items: (page.items ?? []).filter((x) => !!safeHttpUrl(x.url)) };
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -790,11 +792,17 @@ export function sameItem(name: string, label: string): number {
 const SHOPS = ['amazon', 'walmart', 'bestbuy', 'target', 'newegg', 'ebay', 'costco', 'homedepot', 'lowes', 'wayfair', 'bhphotovideo'];
 const shopsIn = (t: string) => SHOPS.filter(x => new RegExp('\\b' + x + '\\b', 'i').test(t.replace(/best buy/ig, 'bestbuy').replace(/home depot/ig,'homedepot').replace(/b&h photo video/ig,'bhphotovideo')));
 
+function requestedStore(text:string) {
+  return /\b(?:at|on|from)\s+(?:www\.)?([a-z0-9][a-z0-9-]{0,62}\.(?:com|net|org|shop|store|co|us))(?=[\s?!,]|\.$|$)/i.exec(text)?.[1].toLowerCase();
+}
+
 function candidate(x: Offer, line: string, topic = '') {
   const location = topic.replace(/,\s*([a-z ]+?)(?=\s+(?:for|right|under|with|on)\b|[.?!]|$)/ig, (m, region: string) =>
     STATE_ABBR[region.toLowerCase()] ? ', ' + STATE_ABBR[region.toLowerCase()] : m);
   if (!webAddress(x.url) || !placeMatches(location, x)) return false;
   const u = new URL(x.url);
+  const domain=requestedStore(topic);
+  if (domain && u.hostname!==domain && u.hostname!=='www.'+domain) return false;
   const shop = SHOPS.find(h => u.hostname === h+'.com' || u.hostname.endsWith('.'+h+'.com'));
   for (const sellers of [shopsIn(line), shopsIn(topic)]) {
     if (sellers.length && (!shop || !sellers.includes(shop))) return false;
@@ -1247,10 +1255,11 @@ export function listingPlan(q: string) {
   if (/\b(?:airpods pro|running shoes)\b/i.test(q) && /\b(black|white|blue|red|kids|women|nike|adidas|asics|brooks|hoka|saucony)\b/i.test(q)) return null;
   if (/\bairpods pro\b/i.test(q)) return {kind:'product',query:'Apple AirPods Pro'+(generation ? ' '+generation : '')+' new in stock',sites:['abt.com','bestbuy.com/product','walmart.com/ip','apple.com/shop/buy-airpods','target.com/p']};
   if (/\brunning shoes\b/i.test(q) && /\bsize\s+\d/i.test(q)) return {kind:'product',query:[/\bmen'?s\b/i.test(q)?'mens':'','running shoes',/size\s+\d+(?:\.\d+)?/i.exec(q)?.[0]].join(' ').trim(),sites:['zappos.com/p','nike.com/t','runningwarehouse.com','brooksrunning.com']};
-  const sellers=shopsIn(q);
-  const terms=productTerms(q).filter(w=>!sellers.includes(w));
+  const domain=requestedStore(q);
+  const sellers=domain ? [domain] : shopsIn(q);
+  const terms=productTerms(domain ? q.toLowerCase().replace('www.'+domain,'').replace(domain,'') : q).filter(w=>!sellers.includes(w));
   if (sellers.length===1 && terms.length>=2 && terms.length<=9 && !/\b(car|hotel|flight|rent|airpods|running shoes)\b/i.test(q))
-    return {kind:'product',query:terms.join(' '),sites:[sellers[0]+'.com'],terms};
+    return {kind:'product',query:terms.join(' '),sites:[domain || sellers[0]+'.com'],terms};
   return null;
 }
 
@@ -1341,7 +1350,7 @@ export function postedPrice(topic:string,p:ResearchSource):string {
     const color=page.hostname==='www.nike.com' && u.pathname.startsWith(page.pathname+'/') &&
       /^[A-Z0-9]+-\d{3}$/i.test(u.pathname.slice(page.pathname.length+1));
     if (u.origin!==page.origin || (u.pathname!==page.pathname && !color)) return false;
-    if (terms) return productMatches(terms,x.name) && withinBudget(topic,dollars(x.price)) &&
+    if (terms) return u.search===page.search && productMatches(terms,x.name) && withinBudget(topic,dollars(x.price)) &&
       !/used|refurbished|renewed/i.test(x.name+' '+x.condition);
     return /airpods/i.test(topic) ? /\bAirPods Pro\b/i.test(x.name) && /airpods pro\s+(\d+)/i.exec(x.name)?.[1]===/airpods pro\s+(\d+)/i.exec(p.title)?.[1] && !airpodsAccessory(x.name) && !/case only|cover|replacement|ear tips|refurbished|used|bundle/i.test(x.name)
       : /\bmen['’]?s\b/i.test(x.name) && /\brunning shoes?\b/i.test(x.name);
@@ -1459,7 +1468,7 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
     const matching=detailLead(topic,p);
     if (matching && plan.terms && !p.inventoryBlocked && !p.offers?.some(o=>o.url.split('?')[0]===p.url.split('?')[0])) {
       const evidence=listingEvidence(p.url,p.title,plan.terms,pages.filter(source=>!isBlockedPage(source)));
-      if (evidence.length) p={...p,offers:evidence};
+      if (evidence.length && sameItem(evidence[0].name,p.title)) p={...p,offers:evidence};
     }
     if (matching && !leads.has(key.href)) leads.set(key.href,p);
     if (plan.kind==='car') checked.push(...checkedVehicle(topic,p).filter(x=>withinBudget(topic,dollars(x.price))));
