@@ -54,7 +54,16 @@ async function infer(body, attempts=5) {
     return content;
   }
 }
-await infer({messages:[{role:'user',content:'Reply OK'}],max_tokens:64},8);
+// Keep exercising live pages on transient outages. A degraded run stays visibly failed.
+let outage=false, replies=0, unavailable=0, retryAt=0;
+try {
+  await infer({messages:[{role:'user',content:'Reply OK'}],max_tokens:64},8);
+} catch (err) {
+  if (blocked || !/Gemma HTTP (502|503|504)|TimeoutError/.test(err.name+' '+err.message)) throw err;
+  console.warn('Gemma temporarily unavailable. Continuing live page checks with no substitute model.');
+  outage=true;
+  retryAt=Date.now()+60000;
+}
 const server=http.createServer(async(req,res)=>{
   if (req.method!=='POST' || req.url!=='/v1/chat/completions' || req.headers.authorization!=='Bearer '+token || req.headers.origin) return res.writeHead(403).end();
   try {
@@ -62,12 +71,29 @@ const server=http.createServer(async(req,res)=>{
     for await (const chunk of req) raw+=chunk;
     const body=JSON.parse(raw);
     if(body.model!==model) throw Error('Unexpected model');
-    const content=await infer(body);
+    if (outage && Date.now()<retryAt) {
+      unavailable++;
+      return res.writeHead(503).end('Gemma service unavailable');
+    }
+    const content=await infer(body,outage ? 2 : 5);
+    replies++;
+    outage=false;
     res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',content}}]}));
-  } catch(e) {res.writeHead(502).end(e.message);}
+  } catch(e) {
+    unavailable++;
+    if (/Gemma HTTP (502|503|504)|TimeoutError/.test(e.name+' '+e.message)) {
+      outage=true;
+      retryAt=Date.now()+60000;
+    }
+    res.writeHead(502).end(e.message);
+  }
 });
 server.listen(0,'127.0.0.1',()=>{
   const child=spawn(process.execPath,['tests/eval/realWorld.mjs','product-airpods','product-shoes','rent','car-f150-2023','flight-bos-mia'],{
     stdio:'inherit',env:{...process.env,AB_MODEL:model,AB_BASE_URL:'http://127.0.0.1:'+server.address().port+'/v1',AB_PROXY_TOKEN:token}});
-  child.once('exit',code=>{server.close();process.exitCode=code??1;});
+  child.once('exit',code=>{
+    server.close();
+    console.log('Gemma responses:',replies,'unavailable calls:',unavailable);
+    process.exitCode=code || (code===null || !replies || unavailable ? 1 : 0);
+  });
 });
