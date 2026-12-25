@@ -482,3 +482,10 @@ test('visible shopping follows discovered links in one tab and ranks fresh detai
   assert.deepEqual(result.sources.map(s=>s.url),[links[1],links[0]]);
   assert.match(result.output,/for \$9 /);
 });
+
+test('visible navigation accepts normalized searches but rejects another variant or seller',()=>{
+  const {sameStoreAddress}=require('../../dist-service/researchAgent.js');
+  assert.ok(sameStoreAddress('https://shop.example/s?q=tea%20cup','https://shop.example/s?q=tea+cup&utm_source=test'));
+  assert.ok(!sameStoreAddress('https://shop.example/p/mug?size=8','https://shop.example/p/mug?size=12'));
+  assert.ok(!sameStoreAddress('https://shop.example/p/mug','https://other.example/p/mug'));
+});

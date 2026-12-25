@@ -151,18 +151,23 @@ export async function webSearch(query: string, signal: AbortSignal): Promise<Sea
 }
 
 /** The same search page in a hidden browser, for engines that only draw results in a browser. Never answers a human check. */
-async function searchInWindow(url: string, signal: AbortSignal): Promise<SearchHit[]> {
+async function searchInWindow(url: string, signal: AbortSignal,owned?:WebContents): Promise<SearchHit[]> {
   if (signal.aborted) return [];
-  return withIsolatedPage(UA, async (tab) => {
+  const search=async (tab:WebContents)=>{
     await Promise.race([tab.loadURL(url), sleep(12_000, signal)]);
     for (let i = 0; i < 8 && !signal.aborted && !tab.isDestroyed(); i++) {
+      if (owned && await safeExecute<string>(tab,'location.origin')!==new URL(url).origin) {
+        await sleep(600,signal);
+        continue;
+      }
       const raw = (await safeExecute<SearchHit[]>(tab, `Array.from(document.querySelectorAll('a[data-testid="result-title-a"], li.b_algo h2 a, a.result__a')).map((a) => ({ title: a.innerText.trim(), url: a.href }))`, 3000)) ?? [];
       const hits = parseSearchHtml(raw.map((h) => `<a class="result__a" href="${h.url.replace(/&/g, '&amp;').replace(/"/g, '%22')}">${h.title.replace(/</g, '&lt;')}</a>`).join(''));
       if (hits.length) return hits;
       await sleep(600, signal);
     }
     return [];
-  }).catch(() => []);
+  };
+  return (owned ? search(owned) : withIsolatedPage(UA,search)).catch(()=>[]);
 }
 
 const MAKES = 'acura|alfa romeo|aston martin|audi|bentley|bmw|buick|cadillac|chevrolet|chevy|chrysler|dodge|ferrari|fiat|ford|genesis|gmc|honda|hyundai|infiniti|jaguar|jeep|kia|lamborghini|land rover|lexus|lincoln|lucid|maserati|mazda|mercedes-benz|mercedes|mini|mitsubishi|nissan|polestar|porsche|ram|rivian|rolls-royce|subaru|tesla|toyota|volkswagen|vw|volvo';
@@ -436,6 +441,20 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
   return offers.some(x=>x.size && x.price && x.availability) ? {url,title,offers,text:title} : null;
 }
 
+// Keep all variant and search parameters. Ignore only tracking fields and
+// differences in encoding or ordering introduced by the browser.
+export function sameStoreAddress(a:string,b:string) {
+  if (!webAddress(a) || !webAddress(b)) return false;
+  const normalize=(raw:string)=>{
+    const u=new URL(raw);
+    u.hash='';
+    for (const k of [...u.searchParams.keys()]) if (/^(utm_.*|clkid|athbdg)$/i.test(k)) u.searchParams.delete(k);
+    u.searchParams.sort();
+    return u.href;
+  };
+  return normalize(a)===normalize(b);
+}
+
 /** Reads one page in a temporary browser context that has none of the user's cookies or logins. */
 export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp, flightTopic?:string, waitFor?:'listing'|'product', owned?:WebContents): Promise<ResearchSource | null> {
   if (signal.aborted || !safeHttpUrl(url)) return null;
@@ -452,7 +471,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
         for (let i=0;i<60 && !signal.aborted && !tab.isDestroyed();i++) {
           await sleep(250,signal);
           const current=await safeExecute<string>(tab,"document.readyState==='loading'?'':location.href",1000);
-          if (current && current.split('#')[0]===url.split('#')[0] && !tab.isLoading()) { arrived=true; break; }
+          if (current && sameStoreAddress(current,url)) { arrived=true; break; }
         }
         if (!arrived) return null;
       } else await Promise.race([tab.loadURL(url), sleep(14_000, signal)]);
@@ -710,7 +729,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
         }
         // In an isolated context only, inspect the shipping tab when the
         // default pickup store has different stock. Never submit a form.
-        if (owned && tab.getURL().split('#')[0]!==url.split('#')[0]) return null;
+        if (owned && !sameStoreAddress(tab.getURL(),url)) return null;
         if (owned && waitFor==='product' && !checkedShipping && page?.panel && !page.panel.shipping) {
           checkedShipping=!!await safeExecute<boolean>(tab,`(()=>{
             const choices=Array.from(document.querySelectorAll('main button,[role="main"] button')).filter(b=>
@@ -759,7 +778,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       // The posting's own data goes first in its text, where the notes and the date check can see it.
       const head = job ? `Posting data: ${job.title}${job.company ? ` at ${job.company}` : ''}${job.datePosted ? `, posted ${job.datePosted}` : ''}${job.remote ? ', remote' : ''}${job.place ? `, ${job.place}` : ''}${job.experience ? `, experience: ${job.experience}` : ''}\n` : '';
       if (owned && (signal.aborted || tab.isDestroyed() ||
-        (await safeExecute<string>(tab,'location.href'))?.split('#')[0]!==url.split('#')[0])) return null;
+        !sameStoreAddress(await safeExecute<string>(tab,'location.href') || '',url))) return null;
       const hrefs = page.hrefs || [];
       const offers = offersFromJson(page.blocks ?? [], tab.getURL() || url, hrefs);
       if (page.options?.length) bindStoreSizes(tab.getURL() || url,offers,page.options);
@@ -1589,7 +1608,7 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
       opened.add(u);
       if (o.storeTab) {
         if (o.storeTab.isDestroyed()) throw Error('Shopping tab closed');
-        if (new URL(u).origin!==new URL(pages[0].url).origin) return;
+        if (new URL(u).origin!==new URL(listingSeeds(topic)[0].url).origin) return;
         o.progress('Checking product '+opened.size+' on '+new URL(u).hostname);
         o.log('action','Checking product: '+new URL(u).pathname);
       }
@@ -1638,13 +1657,26 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     o.progress('Searching '+new URL(seed.url).hostname);
     o.log('action','Searching: '+plan.query);
     const page=await readPageIsolated(seed.url,o.signal,undefined,undefined,'listing',o.storeTab);
-    if (!page || isBlockedPage(page)) return {output:'I couldn’t read the retailer results. [Open search]('+seed.url+').',sources:[]};
+    const searchPage=page && !isBlockedPage(page) ? page : null;
+    const hits:SearchHit[]=[];
+    if (!searchPage?.detailUrls?.length && !o.signal.aborted && !o.storeTab.isDestroyed()) {
+      o.progress('Looking for product pages on '+plan.sites[0]);
+      const query=encodeURIComponent('site:'+plan.sites[0]+' '+plan.query);
+      for (const engine of ['https://duckduckgo.com/?q=','https://www.bing.com/search?q=']) {
+        if (o.signal.aborted || o.storeTab.isDestroyed()) break;
+        const found=await searchInWindow(engine+query,o.signal,o.storeTab);
+        hits.push(...found.filter(h=>webAddress(h.url) && new URL(h.url).origin===new URL(seed.url).origin &&
+          detailKind(h.url)==='product' && productMatches(plan.terms!,h.title+' '+h.url)));
+        if (hits.length>=3) break;
+      }
+    }
+    if (!searchPage && !hits.length) return {output:'I couldn’t read the retailer results. [Open search]('+seed.url+').',sources:[]};
     const leads=new Map<string,ResearchSource>();
-    const offers=await discoverOffers(goal,[page],[],o,leads);
+    const offers=await discoverOffers(goal,searchPage?[searchPage]:[],hits,o,leads);
     if (offers.length) return {output:offerAnswer(goal,offers),sources:offers.slice(0,3).map(x=>({url:x.url,title:x.name,text:x.price || ''}))};
     const rows=[...leads.values()].filter(p=>postedPrice(goal,p)).slice(0,3);
     if (rows.length) return {output:'I couldn’t verify every requested detail.\n\n'+rows.map(p=>'[Product page]('+p.url+')'+postedPrice(goal,p)).join('\n'),sources:rows};
-    return {output:'I couldn’t verify a matching item’s price and availability. [Open search]('+seed.url+').',sources:[page]};
+    return {output:'I couldn’t verify a matching item’s price and availability. [Open search]('+seed.url+').',sources:searchPage?[searchPage]:[]};
   }
   o={...o,storeTab:null};
   return plan?.terms ? withShoppingSession(()=>research(goal,o)) : research(goal,o);
