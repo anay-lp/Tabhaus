@@ -368,13 +368,27 @@ export function flightMarkup(html:string):FlightView {
   return {departure,oneWay,rows};
 }
 
-// Limit plain HTML reads to these public pages. Never follow redirects or send cookies.
-async function publicListing(url:string,signal:AbortSignal):Promise<ResearchSource|null> {
+// Only follow redirects inside a supported public listing section on the same origin.
+async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions['log']):Promise<ResearchSource|null> {
   const u=new URL(url);
   const flights=u.origin==='https://www.google.com' && u.pathname==='/travel/flights' && u.searchParams.get('curr')==='USD';
   const shoes=u.origin==='https://www.reebok.com' && /^\/products\/[\w-]+$/.test(u.pathname);
-  if (!flights && !shoes) return null;
-  const response=await fetch(url,{redirect:'manual',headers:{Accept:'text/html','Accept-Language':'en-US,en;q=0.9'},signal:AbortSignal.any([signal,AbortSignal.timeout(14000)])});
+  const vehicle=/^https:\/\/www\.(?:kbb|autotrader)\.com$/.test(u.origin) && u.pathname.startsWith('/cars-for-sale/');
+  if (!flights && !shoes && !vehicle) return null;
+  const timeout=AbortSignal.any([signal,AbortSignal.timeout(14000)]);
+  const get=(target:URL)=>fetch(target,{redirect:'manual',credentials:'omit',headers:{Accept:'text/html','Accept-Language':'en-US,en;q=0.9'},signal:timeout});
+  let response=await get(u);
+  for (let i=0;i<3 && [301,302,303,307,308].includes(response.status);i++) {
+    const next=response.headers.get('location');
+    if (!next) break;
+    const to=new URL(next,response.url);
+    if (to.origin!==u.origin || to.username || to.password ||
+        !(flights ? /^\/travel\/flights(?:\/search)?\/?$/.test(to.pathname) :
+          vehicle ? to.pathname.startsWith('/cars-for-sale/') : to.pathname===u.pathname)) break;
+    await response.body?.cancel();
+    response=await get(to);
+  }
+  log?.('action','Page evidence: '+u.hostname+' HTTP '+response.status);
   if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/html')) return null;
   const reader=response.body.getReader(),decoder=new TextDecoder();
   let html='',bytes=0;
@@ -389,6 +403,7 @@ async function publicListing(url:string,signal:AbortSignal):Promise<ResearchSour
   if (!title || isBlockedPage({title,text:''})) return null;
   if (flights) {
     const flightView=flightMarkup(html);
+    log?.('action','Page evidence: flight rows='+flightView.rows.length+', departure='+!!flightView.departure+', one way='+flightView.oneWay);
     if (!flightView.rows.length || !flightView.oneWay || !flightView.departure) return null;
     return {url,title,flightView,text:scrubUntrusted(flightView.rows.join('\n').slice(0,12000)).text};
   }
@@ -401,6 +416,17 @@ async function publicListing(url:string,signal:AbortSignal):Promise<ResearchSour
     if (payload.includes('selectedOptions:')) options.push(payload);
   }
   const offers=offersFromJson(blocks,url);
+  if (vehicle) {
+    const finalUrl=response.url;
+    const detailUrls=[...new Set([...html.matchAll(/\bhref=["']([^"']*\/cars-for-sale\/vehicle\/\d+[^"']*)["']/gi)]
+      .map(m=>webAddress(m[1].split('?')[0],finalUrl))
+      .filter(v=>v && new URL(v).origin===u.origin && detailKind(v)==='car'))].slice(0,75);
+    if (detailKind(finalUrl)==='car') {
+      if (!offers.some(x=>x.price && x.currency==='USD')) return null;
+      return {url:finalUrl,title,offers,text:title};
+    }
+    return detailUrls.length ? {url:finalUrl,title,text:title,detailUrls} : null;
+  }
   bindStoreSizes(url,offers,options);
   return offers.some(x=>x.size && x.price && x.availability) ? {url,title,offers,text:title} : null;
 }
@@ -1088,7 +1114,7 @@ export function listingPlan(q: string) {
       /\b(compare|versus|and|or|near|within|ship|shipping|delivered|only|except|excluding|below|over|under|around|used|refurbished|black|white|blue|red|case|accessories|tips|replacement|kids|women|nike|adidas|asics|brooks|hoka|saucony)\b/i.test(q)) return null;
   const car = carAsked(q);
   if (car && !/\b(in|near|ship|deliver|within|under|over|miles)\b/i.test(q))
-    return {kind:'car', query:[car.year,car.label,car.name,'for sale'].join(' '), sites:['autotrader.com/cars-for-sale/vehicle','carvana.com/vehicle']};
+    return {kind:'car', query:[car.year,car.label,car.name,'for sale'].join(' '), sites:['kbb.com/cars-for-sale/vehicle','autotrader.com/cars-for-sale/vehicle','carvana.com/vehicle','carmax.com/car']};
   const place = /\b(?:in|near)\s+([a-z ]+),\s*([a-z ]+?)(?:\s+right now|[.?!]|$)/i.exec(q);
   const bedrooms = /\b(\d+)[ -]bedroom/i.exec(q);
   if (place && bedrooms && /\brent\b/i.test(q))
@@ -1106,7 +1132,12 @@ export function listingSeeds(topic:string):SearchHit[] {
     const car=carAsked(topic);
     if (!car) return [];
     const brand=car.make.replace(/_/g,'-'),model=car.name.toLowerCase().replace(/[\s-]+/g,'');
-    return [...backupListings(topic),{title:plan.query,url:'https://www.carmax.com/cars/'+brand+'/'+model+'/'+car.year}];
+    return [
+      {title:plan.query,url:'https://www.kbb.com/cars-for-sale/all/'+car.year+'/'+brand+'/'+model},
+      {title:plan.query,url:'https://www.autotrader.com/cars-for-sale/'+car.year+'/'+brand+'/'+model},
+      {title:plan.query,url:'https://www.carmax.com/cars/'+brand+'/'+model+'/'+car.year},
+      ...backupListings(topic).filter(h=>!h.url.startsWith('https://www.autotrader.com/'))
+    ];
   }
   if (plan.kind==='rent') {
     const match=/^([a-z ]+) ([a-z]{2}) (\d+) bedroom apartment for rent$/i.exec(plan.query);
@@ -1298,7 +1329,7 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
     await pool(batch,3,async u=>{
       if (o.signal.aborted) return;
       opened.add(u);
-      const page = await readPageIsolated(u,o.signal,/\$\s?\d/).catch(()=>null);
+      const page = await publicListing(u,o.signal,o.log).catch(()=>null) ?? await readPageIsolated(u,o.signal,/\$\s?\d/).catch(()=>null);
       if (page) {
         evaluate(page);
         if (new URL(u).hostname==='www.reebok.com') o.log('action','Size evidence: variants='+(page.offers?.length || 0)+', sizes='+(page.offers?.filter(x=>x.size).length || 0));
@@ -1411,7 +1442,9 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   o.progress(`Reading ${Math.min(picked.length, max + 2)} pages`);
   const pages = await pool(picked.slice(0, max + 2), 4, async (hit) => {
     const live = direct.includes(hit);
-    let page = await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
+    const useMarkup=(live && hit.title==='Google Flights search' && airportPair(topic)) || plan?.kind==='car';
+    const markup=useMarkup ? await publicListing(hit.url,o.signal,o.log).catch(()=>null) : null;
+    let page = markup ?? await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
     // "Just a moment..." and other human checks are not the site's content.
     if (page && isBlockedPage(page)) {
       o.log('warn', `${new URL(hit.url).hostname} showed a human check, so it was skipped`);
@@ -1516,6 +1549,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   const leads=new Map<string,ResearchSource>();
   const matches = await discoverOffers(topic,readable,results.flat(),o,leads);
   o.log('action','Matching detail pages: '+leads.size);
+  if (!matches.length && !leads.size && plan?.kind==='car') {
+    const alternatives=listingSeeds(topic).slice(0,3).map(h=>'['+new URL(h.url).hostname+']('+h.url+')');
+    return {output:'I couldn’t confirm the price of an individual vehicle. Search '+plan.query+' on '+alternatives.join(', ')+'.',sources:[]};
+  }
   if (!matches.length && !leads.size && plan?.kind==='rent') {
     const seed=listingSeeds(topic)[0];
     if (seed) return {output:'I couldn’t verify an individual listing or monthly rent. [Search '+plan.query+' on Apartments.com]('+seed.url+').',sources:[]};

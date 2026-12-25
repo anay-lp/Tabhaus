@@ -293,3 +293,11 @@ test('server flight markup requires selected trip type, matching airports and a 
   for(const changed of [html.replace('MIA','FLL'),html.replace('One way','Round trip'),html.replace('$151','$149'),html.replace('Feb 14','Feb 13')])
     assert.equal(datedFare(q,flightMarkup(changed)),undefined);
 });
+
+test('vehicle seeds include the normalized year, make and model and never verify search results',()=>{
+  const {listingSeeds}=require('../../dist-service/researchAgent.js');
+  const {detailKind}=require('../../dist-service/offerEvidence.js');
+  const seeds=listingSeeds('find me the cheapest 2023 f150');
+  assert.ok(seeds.some(h=>h.url==='https://www.kbb.com/cars-for-sale/all/2023/ford/f150'));
+  assert.ok(seeds.every(h=>!detailKind(h.url)));
+});
