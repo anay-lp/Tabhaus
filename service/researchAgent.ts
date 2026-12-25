@@ -161,9 +161,12 @@ async function searchInWindow(url: string, signal: AbortSignal,owned?:WebContent
         await sleep(600,signal);
         continue;
       }
-      const raw = (await safeExecute<SearchHit[]>(tab, `Array.from(document.querySelectorAll('a[data-testid="result-title-a"], li.b_algo h2 a, a.result__a')).filter(a=>a.getClientRects().length && getComputedStyle(a).visibility!=='hidden').map((a) => ({ title: a.innerText.trim(), url: a.href }))`, 3000)) ?? [];
+      const raw = (await safeExecute<SearchHit[]>(tab, `Array.from(document.querySelectorAll('a[data-testid="result-title-a"], li.b_algo h2 a, a.result__a${owned?', main a[href], [role=main] a[href], a:has(h3)':''}')).filter(a=>a.getClientRects().length && getComputedStyle(a).visibility!=='hidden').map((a) => ({ title: a.innerText.trim(), url: a.href }))`, 3000)) ?? [];
       const hits = parseSearchHtml(raw.map((h) => `<a class="result__a" href="${h.url.replace(/&/g, '&amp;').replace(/"/g, '%22')}">${h.title.replace(/</g, '&lt;')}</a>`).join(''));
-      if (hits.length) return hits;
+      if (owned) {
+        const products=hits.filter(h=>detailKind(h.url)==='product');
+        if (products.length) return products;
+      } else if (hits.length) return hits;
       await sleep(600, signal);
     }
     return [];
@@ -445,7 +448,7 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
 // Keep all variant and search parameters. Ignore only tracking fields and
 // differences in encoding or ordering introduced by the browser.
 export function storeKey(raw:string) {
-    if (!webAddress(raw)) return "";
+    if (!webAddress(raw)) return '';
     const u=new URL(raw);
     u.hash='';
     for (const k of [...u.searchParams.keys()]) if (/^(utm_.*|clkid|athbdg)$/i.test(k)) u.searchParams.delete(k);
@@ -1648,7 +1651,7 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
     if (matching && !leads.has(key.href)) leads.set(key.href,p);
     if (plan.kind==='car') checked.push(...checkedVehicle(topic,p).filter(x=>withinBudget(topic,dollars(x.price))));
     else for (const x of exactOffers(topic,p.url,plan.kind==='rent' && !p.offers?.some(x=>x.rental && x.price) ? rentalFromPage(p) : (p.offers || []),plan.terms)) {
-      if (candidate(x,'',topic)) checked.push(x);
+      if (candidate(x,'',topic) && (!o.storeTab || sameStoreAddress(x.url,p.url))) checked.push(x);
     }
   };
   o.log('action','Discovery evidence: '+listingSeeds(topic).map(seed=>{
@@ -1659,7 +1662,15 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   pages.forEach(evaluate);
   const opened = new Set<string>();
   const scan = async () => {
-    const available=[...urls].filter(u=>!opened.has(u));
+    const seen=new Set<string>();
+    const available=[...urls].filter(u=>{
+      if (opened.has(u)) return false;
+      if (!o.storeTab) return true;
+      const key=storeKey(u);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     const batch=comparisonQueue(available,hints,12,36-opened.size,unlabeled);
     await pool(batch,o.storeTab ? 1 : 3,async u=>{
       if (o.signal.aborted) return;
@@ -1727,15 +1738,18 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const page=await readPageIsolated(seed.url,o.signal,undefined,undefined,'listing',o.storeTab,plan.query);
     const searchPage=page && !isBlockedPage(page) ? page : null;
     const hits:SearchHit[]=[];
-    if (!searchPage?.detailUrls?.length && !o.signal.aborted && !o.storeTab.isDestroyed()) {
+    const relevantLink=searchPage?.detailUrls?.some(u=>productMatches(plan.terms!,u) ||
+      searchPage.items?.some(i=>sameStoreAddress(i.url,u) && productMatches(plan.terms!,i.name)));
+    if (!relevantLink && !o.signal.aborted && !o.storeTab.isDestroyed()) {
       o.progress('Looking for product pages on '+plan.sites[0]);
       const query=encodeURIComponent('site:'+plan.sites[0]+' '+plan.query);
-      for (const engine of ['https://duckduckgo.com/?q=','https://www.bing.com/search?q=']) {
+      for (const engine of ['https://duckduckgo.com/?q=','https://www.bing.com/search?q=','https://www.google.com/search?q=']) {
         if (o.signal.aborted || o.storeTab.isDestroyed()) break;
         const found=await searchInWindow(engine+query,o.signal,o.storeTab);
+        o.log('action','Search results on '+new URL(engine).hostname+': '+found.length+' product links');
         hits.push(...found.filter(h=>webAddress(h.url) && new URL(h.url).origin===new URL(seed.url).origin &&
           detailKind(h.url)==='product' && productMatches(plan.terms!,h.title+' '+h.url)));
-        if (hits.length>=3) break;
+        if (new Set(hits.map(h=>storeKey(h.url))).size>=3) break;
       }
     }
     if (!searchPage && !hits.length) return {output:'I couldn’t read the retailer results. [Open search]('+seed.url+').',sources:[]};

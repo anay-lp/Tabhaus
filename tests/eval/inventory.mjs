@@ -24,7 +24,7 @@ try {
         const offers=page?.offers || [];
         if (page && [1,2].includes(index)) {
           const matched=exactOffers('adult bicycle helmet',page.url,offers,['adult','bicycle','helmet']);
-          if (matched.length && page.url.split('#')[0]===url && matched.length===1) {
+          if (page.url.split('#')[0]===url && matched.length===1) {
             verified.set(page.url,matched[0]);
             console.log('Tabhaus verified',page.url,matched.map(o=>[o.price,o.currency,o.availability,o.shipping?'shipping':'stock']));
           }
