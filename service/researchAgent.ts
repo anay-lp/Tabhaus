@@ -993,7 +993,9 @@ export function listingSeeds(topic:string):SearchHit[] {
     const match=/^([a-z ]+) ([a-z]{2}) (\d+) bedroom apartment for rent$/i.exec(plan.query);
     if (!match) return [];
     const slug=(match[1].trim().replace(/\s+/g,'-')+'-'+match[2]).toLowerCase();
-    return [{title:plan.query,url:'https://www.apartments.com/'+slug+'/'+match[3]+'-bedrooms/'}];
+    const area=match[1].trim().toLowerCase().replace(/\s+/g,'-');
+    return [{title:plan.query,url:'https://www.apartments.com/'+slug+'/'+match[3]+'-bedrooms/'},
+      {title:plan.query,url:'https://www.craigslist.org/search/area/'+area+'?cat=apa&min_bedrooms='+match[3]+'&max_bedrooms='+match[3]+'&sort=priceasc'}];
   }
   if (plan.kind!=='product') return [];
   const term=encodeURIComponent(plan.query.replace(/^cheapest\s+/i,'').replace(/ new in stock$/i,''));
@@ -1024,8 +1026,42 @@ export function checkedVehicle(topic:string, p:ResearchSource): Offer[] {
   return [{name:p.title,url:p.url,price:String(prices[0]),currency:'USD'}];
 }
 
+// The apartment schema supplies the address. Require the monthly heading on the same page.
+function classifiedsRent(p:ResearchSource):Offer[] {
+  const heading=/\$\s*([\d,]+(?:\.\d{2})?)\s*\/\s*(\d+)\s*br\b/i.exec(p.text.slice(0,1800));
+  if (!heading || !/rent period\s*:\s*monthly\b/i.test(p.text) ||
+      /(?:posting has been (?:deleted|removed|flagged)|already rented|no longer available|room for rent|per (?:person|bedroom)|waitlist)/i.test(p.text)) return [];
+  const units=(p.offers||[]).filter(x=>x.url===p.url && x.city && x.state && x.beds===heading[2] && p.title.includes(x.name));
+  if (units.length!==1) return [];
+  const price=heading[1];
+  for (const m of p.text.matchAll(/(?:base|monthly) rent\s*:?\s*\$([\d,.]+)/gi))
+    if (dollars(m[1])!==dollars(price)) return [];
+  const total=/estimated total monthly (?:leasing price|cost)\s*:?\s*\$([\d,]+(?:\.\d{2})?)/i.exec(p.text)?.[1];
+  return [{...units[0],price,currency:'USD',rental:true,estimatedMonthly:total}];
+}
+
+// A posted price can still be useful when the requested variant's stock is unknown.
+export function postedPrice(topic:string,p:ResearchSource):string {
+  if (!detailLead(topic,p) || detailKind(p.url)!=='product') return '';
+  const page=new URL(p.url);
+  const matches=(p.offers||[]).filter(x=>{
+    if (!webAddress(x.url)) return false;
+    const u=new URL(x.url);
+    const color=page.hostname==='www.nike.com' && u.pathname.startsWith(page.pathname+'/') &&
+      /^[A-Z0-9]+-\d{3}$/i.test(u.pathname.slice(page.pathname.length+1));
+    if (u.origin!==page.origin || (u.pathname!==page.pathname && !color)) return false;
+    return /airpods/i.test(topic) ? /\bAirPods Pro\b/i.test(x.name) && /airpods pro\s+(\d+)/i.exec(x.name)?.[1]===/airpods pro\s+(\d+)/i.exec(p.title)?.[1] && !/case only|cover|replacement|ear tips|refurbished|used|bundle/i.test(x.name)
+      : /\bmen['’]?s\b/i.test(x.name) && /\brunning shoes?\b/i.test(x.name);
+  });
+  if (!matches.length || matches.some(x=>x.currency!=='USD' || !(dollars(x.price)>0) ||
+    (x.availability && !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability)))) return '';
+  const prices=new Set(matches.map(x=>dollars(x.price)));
+  return prices.size===1 ? ' • listed at $'+[...prices][0].toLocaleString('en-US') : '';
+}
+
 export function rentalFromPage(p:ResearchSource):Offer[] {
   if (detailKind(p.url)!=='rent') return [];
+  if (/(^|\.)craigslist\.org$/.test(new URL(p.url).hostname)) return classifiedsRent(p);
   const text = p.text.slice(0,1800);
   if (/no longer available|off market|not available|for sale|waitlist|unavailable/i.test(text)) return [];
   const where = /(?:,\s*|^|\n)([A-Za-z ]+),\s*([A-Z]{2})\s+\d{5}\b/.exec(text);
@@ -1079,6 +1115,10 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   const unlabeled = new Set<string>();
   const add = (u:string, label:string) => {
     if (detailKind(u)!==plan.kind || !webAddress(u) || pages.some(p=>p.url===u)) return;
+    if (plan.kind==='rent' && /(^|\.)craigslist\.org$/.test(new URL(u).hostname)) {
+      const city=plan.query.split(/ [A-Z]{2} \d/)[0].toLowerCase().replace(/\s+/g,'-');
+      if (!new URL(u).pathname.startsWith('/view/d/'+city+'-')) return;
+    }
     if (!label) { unlabeled.add(u); return; }
     if (plan.kind==='product' && !(/airpods/i.test(topic) ? /airpods.+pro/i : /running|sneaker/i).test(label+' '+u)) return;
     if (plan.kind==='product' && /airpods/i.test(topic) && /bundle|accessory.kit|replacement|case.for|refurbished/i.test(label+' '+u)) return;
@@ -1133,9 +1173,10 @@ export function offerAnswer(topic:string, offers:Offer[]) {
   const rows = offers.slice(0,3).map(x=>{
     const name = x.name.replace(/[\r\n[\]<>*]/g,' ').trim();
     const url = x.url.replace(/\(/g,'%28').replace(/\)/g,'%29');
-    const details = [x.beds && x.beds+' bedrooms', x.city, x.state, x.size && 'size '+x.size, x.availability && 'in stock'].filter(Boolean).join(', ');
+    const details = [x.beds && x.beds+' bedrooms', x.city, x.state, x.size && 'size '+x.size, x.availability && 'in stock', x.estimatedMonthly && 'estimated monthly total $'+x.estimatedMonthly].filter(Boolean).join(', ');
     return '- ['+name+']('+url+') at '+new URL(url).hostname+' for $'+dollars(x.price).toLocaleString('en-US')+(x.rental?'/month':'')+(details?' ('+details+')':'');
   });
+  if (offers.some(x=>x.rental)) return '**Lowest advertised monthly rents I found**\n\n'+rows.join('\n')+'\n\nFees and utilities may increase the total. Confirm availability with the landlord.';
   return '**Lowest prices I could verify**\n\n'+rows.join('\n');
 }
 
@@ -1323,9 +1364,11 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     if (seed) return {output:'I couldn’t verify an individual listing or monthly rent. [Search '+plan.query+' on Apartments.com]('+seed.url+').',sources:[]};
   }
   if (!matches.length && leads.size) {
-    const sources=[...leads.values()].slice(0,3);
-    const rows=sources.map(p=>'- ['+p.title.replace(/[\r\n[\]<>*\\]/g,' ').slice(0,160)+']('+p.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+')');
-    return {output:'**Unverified options**\n\nPrice, availability and all requested details could not be verified. Check these individual pages before choosing.\n\n'+rows.join('\n'),sources};
+    const sources=[...leads.values()].sort((a,b)=>Number(!!postedPrice(topic,b))-Number(!!postedPrice(topic,a))).slice(0,3);
+    const rows=sources.map(p=>'- ['+p.title.replace(/[\r\n[\]<>*\\]/g,' ').slice(0,160)+']('+p.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+')'+postedPrice(topic,p));
+    const size=/\bsize\s+(\d+(?:\.\d+)?)/i.exec(topic)?.[1];
+    const warning=size ? 'Stock and final pricing for size '+size+' could not be verified.' : 'Availability and all requested details could not be verified.';
+    return {output:'**Unverified options**\n\n'+warning+' Any prices shown are advertised prices only.\n\n'+rows.join('\n'),sources};
   }
   if (matches.length && !/\b(compare|versus|and|or|near|within|shipping|delivered|only|except|excluding)\b/i.test(topic)) {
     return {output:offerAnswer(topic,matches), sources:matches.slice(0,3).map(x=>({url:x.url,title:x.name,text:x.price || ''}))};

@@ -187,3 +187,34 @@ test('login redirects and CDN errors are not sources',()=>{
   for(const title of ['Log in | RealPro Dashboard','ERROR: The request could not be satisfied'])
     assert.ok(isBlockedPage({title,text:'x'.repeat(2000)}));
 });
+
+test('posted prices stay separate from confirmed inventory and respect the generation',()=>{
+  const {postedPrice}=require('../../dist-service/researchAgent.js');
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const q='cheapest new AirPods Pro',url='https://www.apple.com/shop/buy-airpods/airpods-pro-3';
+  const p={title:'Buy AirPods Pro 3 - Apple',text:'',url,offers:[{name:'AirPods Pro 3',price:'249',currency:'USD',url}]};
+  assert.match(postedPrice(q,p),/\$249/);
+  assert.deepEqual(exactOffers(q,url,p.offers),[]);
+  p.offers[0].name='AirPods Pro 2';
+  assert.equal(postedPrice(q,p),'');
+});
+test('shoe colorways with different prices do not imply a price for the requested size',()=>{
+  const {postedPrice}=require('../../dist-service/researchAgent.js');
+  const title="Men's Road Running Shoes",url='https://www.nike.com/t/runner-abc',q='cheapest mens running shoes size 10';
+  const p={title,url,text:'',offers:[{name:title,url:url+'/ABC-003',currency:'USD',price:'65'}]};
+  assert.match(postedPrice(q,p),/\$65/);
+  p.offers.push({...p.offers[0],url:url+'/ABC-004',price:'80'});
+  assert.equal(postedPrice(q,p),'');
+});
+test('monthly classifieds require matching bedrooms and keep estimated costs separate',()=>{
+  const {rentalFromPage,offerAnswer}=require('../../dist-service/researchAgent.js');
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const url='https://www.craigslist.org/view/d/missoula-example/abcdefghijklmnop',name='101 Example St';
+  const p={title:name+' - apartment',url,text:'$995 / 2br - Example\nrent period: monthly\nEstimated Total Monthly Leasing Price: $1,225.00\nBase Rent: $995.00',offers:[{url,name,beds:'2',city:'Missoula',state:'MT'}]};
+  const q='cheapest 2 bedroom apartment for rent in Missoula, MT';
+  const offers=exactOffers(q,url,rentalFromPage(p));
+  assert.equal(offers.length,1);
+  assert.match(offerAnswer(q,offers),/\$995\/month.*estimated monthly total \$1,225.00/);
+  for(const text of [p.text.replace('2br','1br'),p.text.replace('monthly','weekly'),p.text+' already rented',p.text.replace('995.00','1200.00')])
+    assert.deepEqual(rentalFromPage({...p,text}),[]);
+});

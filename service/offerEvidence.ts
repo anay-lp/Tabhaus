@@ -11,6 +11,7 @@ export interface Offer {
   state?: string;
   beds?: string;
   rental?: boolean;
+  estimatedMonthly?: string;
   stars?: string;
   variantGroup?: number;
 }
@@ -113,6 +114,7 @@ export function detailKind(raw: string) {
   const {pathname:p,hostname:h} = new URL(raw);
   if (/\/(search|reviews?|guides?|category|compare|deals)(\/|$)/i.test(p)) return '';
   if (/\/(vehicledetail|vehicle|vdp|cars-for-sale\/(?:vehicle|all-cars\/vehicle))\/[\w-]{5,}/i.test(p)) return 'car';
+  if (/(^|\.)craigslist\.org$/.test(h) && /^\/view\/d\/[\w-]+\/[\w-]{12,}\/?$/i.test(p)) return 'rent';
   if (/(^|\.)realtor\.com$/.test(h) && /^\/rentals\/details\/[^/]+_M[\d-]+\/?$/i.test(p)) return 'rent';
   if (/(^|\.)apple\.com$/.test(h) && /^\/shop\/buy-airpods\/airpods-pro(?:-[\w-]+)?\/?$/i.test(p)) return 'product';
   if (/(^|\.)rent\.com$/.test(h) && /\/[^/]+-(?:4|lc)[.-]\d+\/?$/i.test(p)) return 'rent';
