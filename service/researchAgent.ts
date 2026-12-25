@@ -647,6 +647,28 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
         );
       let page = await grab();
       let checkedShipping=false;
+      // Google can resolve the date and trip type but leave both airport fields blank.
+      const pair=flightTopic && airportPair(flightTopic);
+      if (pair && page?.flightView?.oneWay && !page.flightView.rows.length &&
+          datesIn(page.flightView.departure)[0]===pair.days[0] && /^https:\/\/www\.google\.com\/travel\/flights(?:[/?]|$)/.test(tab.page.url())) {
+        const browser=tab.page;
+        const selectAirport=async (label:string,code:string)=>{
+          const field=browser.locator('input[aria-label^="'+label+'"]:visible').first();
+          await field.click({timeout:2000});
+          const input=browser.locator('input:focus');
+          await input.fill(code,{timeout:2000});
+          const option=browser.getByRole('option').filter({hasText:new RegExp('\\b'+code+'\\b')}).first();
+          await option.click({timeout:3500});
+        };
+        try {
+          const search=browser.getByRole('button',{name:'Search',exact:true});
+          if (await search.isVisible() && !signal.aborted) {
+            await selectAirport('Where from',pair.from);
+            await selectAirport('Where to',pair.to);
+            await search.click({timeout:2500});
+          }
+        } catch { /* Continue to independent results if the form changes. */ }
+      }
       // Search pages draw their results a few seconds after loading.
       const readyForListing=()=>{
         if (!page) return false;
@@ -1023,8 +1045,8 @@ export function datedFare(topic:string,view?:FlightView) {
     if (/\b(?:round[ -]?trip|return flight|per month|sold out|unavailable|nearby airport|alternative date|separate tickets)\b/i.test(row)) continue;
     const route=new RegExp('\\b'+pair.from+'\\s*(?:to|[-–—→])\\s*'+pair.to+'\\b');
     const codes=row.match(/\b[A-Z]{3}\b/g)?.filter(code=>!['USD','EST','EDT','PST','PDT','CST','CDT'].includes(code)) || [];
-    const pairOnly=codes.length===2 && codes[0]===pair.from && codes[1]===pair.to;
-    if ((!route.test(row) && !pairOnly) || !/\b(?:nonstop|non-stop|\d+ stops?)\b/i.test(row) || !/\d{1,2}:\d{2}/.test(row)) continue;
+    const pairOnly=codes.length>=2 && codes.length%2===0 && codes.every((code,i)=>code===(i%2 ? pair.to : pair.from));
+    if (codes.some(c=>c!==pair.from && c!==pair.to) || (!route.test(row) && !pairOnly) || !/\b(?:nonstop|non-stop|\d+ stops?)\b/i.test(row) || !/\d{1,2}:\d{2}/.test(row)) continue;
     if (/\b(?:CAD|AUD|NZD|MXN|per month|installments?|roundtrip|per night)\b|(?:CA|AU|C)\$/i.test(row)) continue;
     const amounts=new Set([...row.matchAll(/\$[\d,]+(?:\.\d{2})?/g)].map(m=>dollars(m[0])));
     if (amounts.size===1 && [...amounts][0]>0) fares.push([...amounts][0]);

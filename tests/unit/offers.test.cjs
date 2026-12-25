@@ -420,3 +420,11 @@ test('dated shipping requires a single price and an enabled purchase for this pr
   for(const p of [{blocked:true},{enabled:false},{shipping:'Pickup Ready tomorrow'},{shipping:'Shipping Check availability'},{amounts:['$3','$8']},{status:'Sold out'},{prices:['$21.50']}])
     assert.deepEqual(read(p),[]);
 });
+
+test('duplicated accessible airport labels must agree with the visible itinerary',()=>{
+  const {datedFare}=require('../../dist-service/researchAgent.js');
+  const q='one-way flight from Denver to Seattle on March 7, 2027';
+  const read=row=>datedFare(q,{departure:'Mar 7, 2027',oneWay:true,rows:[row]});
+  assert.equal(read('DEN 1:45 PM SEA Nonstop $96 DEN 1:45 PM SEA').price,96);
+  assert.equal(read('DEN – SEA 1:45 PM Nonstop $96 DEN – PDX'),undefined);
+});

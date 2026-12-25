@@ -10,10 +10,18 @@ const urls=[
 'https://www.reebok.com/products/reebok-mens-cityride-2-running-shoes-navy-white-blue-160087',
 'https://www.abt.com/Apple-AirPods-Pro-3-Noise-Cancelling-Earbuds-with-Live-Translating-and-MagSafe-Charging-MFHP4LLA/p/231309.html'
 ];
+let targetVerified=0;
 try {
   for (const [index,url] of urls.entries()) {
     const page=await readPageIsolated(url,AbortSignal.timeout(50000),undefined,undefined,detailKind(url)?'product':'listing');
     const offers=page?.offers || [];
+    if (process.env.AB_VERIFY_TARGET && page && [1,2].includes(index)) {
+      const matched=exactOffers('adult bicycle helmet',page.url,offers,['adult','bicycle','helmet']);
+      if (matched.length && new URL(page.url).origin===new URL(url).origin) {
+        targetVerified++;
+        console.log('Tabhaus verified',page.url,matched.map(o=>[o.price,o.currency,o.availability,o.shipping?'shipping':'stock']));
+      }
+    }
     console.log('Inventory audit', index, new URL(url).hostname, JSON.stringify({
       read:!!page, links:page?.detailUrls?.length, offers:offers.length,
       priced:offers.filter(o=>o.price && o.currency==='USD').length,
@@ -22,3 +30,5 @@ try {
     }));
   }
 } finally { await closeHeadless(); }
+
+if (process.env.AB_VERIFY_TARGET && targetVerified!==2) throw Error('Both live helmet pages must verify price and availability');
