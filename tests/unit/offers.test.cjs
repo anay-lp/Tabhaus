@@ -378,3 +378,21 @@ test('visible inventory requires a unique price, explicit stock and an enabled c
   for(const extra of [{enabled:false},{status:'OnlineOnly'},{status:'Sold out'},{prices:['$10','$15']},{condition:'Used'},{prices:['$21']}])
     assert.deepEqual(check(extra),[]);
 });
+
+test('retailer cards must agree on one exact destination and respect stock and condition',()=>{
+  const {listingEvidence,exactOffers}=require('../../dist-service/offerEvidence.js');
+  for(const host of ['market.example','outlet.example']){
+    const base='https://'+host, url=base+'/p/574?variant=red', name='Red Camping Stove';
+    const terms=['camping','stove'];
+    const offer={name,url,price:'29.95',availability:'InStock',currency:'USD',condition:'New'};
+    const read=(offers,source=base+'/search')=>listingEvidence(url,name,terms,[{url:source,offers}]);
+    const verify=rows=>exactOffers('new camping stove under $35',url,rows,terms);
+    assert.equal(verify(read([offer]))[0].price,'29.95');
+    assert.deepEqual(read([offer],'https://other.example/search'),[]);
+    assert.deepEqual(read([{...offer,url:base+'/p/574?variant=blue'}]),[]);
+    for(const change of [{price:'39'},{availability:'OutOfStock'},{condition:''},{currency:'CAD'},{name:'Travel Mug'}]){
+      assert.deepEqual(verify(read([{...offer,...change}])),[]);
+      assert.deepEqual(read([offer,{...offer,...change}]),[]);
+    }
+  }
+});

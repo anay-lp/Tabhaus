@@ -223,3 +223,16 @@ export function visibleOffer(url:string,p?:StockPanel):Offer[] {
   if(amounts.size!==1 || !([...amounts][0]>0)) return [];
   return [{url,name:p.name,availability:'InStock',condition:p.condition,price:String([...amounts][0]),currency:'USD'}];
 }
+
+// Only a retailer's own listing may fill a blank detail page. Keep query
+// parameters because two variants can share a path.
+export function listingEvidence(url:string,title:string,terms:string[],pages:{url:string,offers?:Offer[]}[]) {
+  if (detailKind(url)!=='product' || !productMatches(terms,title)) return [];
+  const key=(s:string)=>s.split('#')[0];
+  const rows=pages.filter(p=>webAddress(p.url) && !detailKind(p.url) && new URL(p.url).origin===new URL(url).origin)
+    .flatMap(p=>p.offers || []).filter(o=>key(o.url)===key(url));
+  if (!rows.length || rows.some(o=>!productMatches(terms,o.name) || o.currency!=='USD' ||
+    !(dollars(o.price)>0) || dollars(o.price)!==dollars(rows[0].price) || o.availability!==rows[0].availability ||
+    o.condition!==rows[0].condition || o.size!==rows[0].size || o.sku!==rows[0].sku || o.name!==rows[0].name)) return [];
+  return [rows[0]];
+}
