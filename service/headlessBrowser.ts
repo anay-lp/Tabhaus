@@ -178,17 +178,18 @@ async function isolatedBrowser(): Promise<Browser> {
 }
 
 /**
- * Runs `fn` with a page that has none of the user's cookies or sign-ins, no images, no permissions and
+ * Runs `fn` with a page that has none of the user's cookies or sign-ins, no permissions and
  * no downloads, then throws the page and its cookies away.
  */
-export async function withIsolatedPage<T>(userAgent: string, fn: (tab: HeadlessTab) => Promise<T>): Promise<T> {
+export async function withIsolatedPage<T>(userAgent: string | undefined, fn: (tab: HeadlessTab) => Promise<T>): Promise<T> {
   isolatedUsers++;
   if (isolatedIdle) clearTimeout(isolatedIdle);
   let ctx: BrowserContext | null = null;
   try {
     const browser = await isolatedBrowser();
     ctx = await browser.newContext({ userAgent, viewport: { width: 1200, height: 900 }, acceptDownloads: false, permissions: [] });
-    await ctx.route('**/*', (route) => (['image', 'media', 'font'].includes(route.request().resourceType()) ? route.abort() : route.continue()));
+    // A storefront may need normal resource loading to finish rendering its purchase panel.
+    if (userAgent) await ctx.route('**/*', (route) => (['image', 'media', 'font'].includes(route.request().resourceType()) ? route.abort() : route.continue()));
     const tab = new HeadlessTab(await ctx.newPage());
     return await fn(tab);
   } finally {

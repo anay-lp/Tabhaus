@@ -437,7 +437,8 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
 /** Reads one page in a throwaway, windowless browser context that has none of the user's cookies or logins. */
 export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp, flightTopic?:string, waitFor?:'listing'|'product'): Promise<ResearchSource | null> {
   if (signal.aborted || !safeHttpUrl(url)) return null;
-  return withIsolatedPage(UA, async (tab) => {
+  const storefront=waitFor==='product' || waitFor==='listing';
+  return withIsolatedPage(storefront ? undefined : UA, async (tab) => {
     const onAbort = () => void tab.close();
     signal.addEventListener('abort', onAbort, { once: true });
     try {
@@ -697,6 +698,11 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
         if (tab.isDestroyed()) return null;
         page = (await grab()) ?? page;
       }
+      if (process.env.TABHAUS_INVENTORY_AUDIT==='1' && waitFor==='product') {
+        const panel=page?.panel;
+        console.log('Purchase panel',JSON.stringify({title:!!panel,prices:panel?.prices.length,amounts:panel?.amounts?.length,
+          shipping:!!panel?.shipping,enabled:panel?.enabled,blocked:panel?.blocked,stockLabel:!!panel?.status,structured:page?.blocks.length}));
+      }
       if (!page || (page.text.length < 120 && !page.blocks.some(b=>b.includes('availability')) && !page.panel?.status && !page.hrefs.some(h=>!!detailKind(h)))) return null;
       // Search results are written by strangers: lines that give an AI orders never reach the model.
       const job = (() => {
@@ -717,7 +723,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
         for(const item of offers) if(item.url.split('?')[0]===productUrl.split('?')[0]) item.availability='OutOfStock';
       } else {
         const visible=shippingOffer(productUrl,page.panel)[0] ?? visibleOffer(productUrl,page.panel)[0];
-        if (visible && !local.length && !offers.length) offers.push(visible);
+        if (visible && !offers.some(o=>o.url.split(/[?#]/)[0]===productUrl.split(/[?#]/)[0])) offers.unshift(visible);
         else if (visible && local.length===1 && !local[0].size && !local[0].availability && dollars(local[0].price)===dollars(visible.price))
           local[0].availability=visible.availability;
       }

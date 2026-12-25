@@ -2,6 +2,7 @@
 import {readPageIsolated} from '../../dist-service/researchAgent.js';
 import {closeHeadless} from '../../dist-service/headlessBrowser.js';
 import {exactOffers,detailKind} from '../../dist-service/offerEvidence.js';
+process.env.TABHAUS_INVENTORY_AUDIT="1";
 const urls=[
 'https://www.target.com/s?searchTerm=adult+bike+helmet',
 'https://www.target.com/p/bell-reflex-cycling-adult-bike-helmet/-/A-91864918',
