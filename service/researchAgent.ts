@@ -628,7 +628,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
                 (b.matches('[aria-pressed=true],[aria-selected=true]') || /, selected$/i.test(b.getAttribute('aria-label') || ''))) : [];
               const shipping=methods.length===1 ? methods[0].innerText.trim().replace(/\\s+/g,' ') : '';
               const summary=scoped ? scope.innerText.split(/add to (?:cart|bag)/i)[0] : '';
-              const amounts=summary.split('\\n').map(t=>t.trim()).filter(t=>/^\\$/.test(t));
+              const amounts=summary.split(/^(?:shipping|pickup|delivery)$/im)[0].split('\\n').map(t=>t.trim()).filter(t=>/^\\$/.test(t));
               const condition=area.innerText.match(/\\bCondition:\\s*(New|Used|Refurbished)\\b/i)?.[1] || '';
               for(const region of area.querySelectorAll('[data-test*="product-detail-fulfillment"],[data-testid="fulfillment"]')) {
                 if (!visibleNode(region)) continue;

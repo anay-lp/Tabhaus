@@ -243,6 +243,11 @@ export function listingEvidence(url:string,title:string,terms:string[],pages:{ur
 export function shippingOffer(url:string,p?:StockPanel):Offer[] {
   if (!p?.shipping || !p.enabled || p.blocked || (p.status && !/^(in stock|available for shipping)$/i.test(p.status))) return [];
   if (!/^shipping\s+(?:arrives?|get it|delivers?|ships?)\s+(?:by\s+|on\s+)?(?:today|tomorrow|(?:[a-z]{3,9},?\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2})(?:,? selected)?$/i.test(p.shipping)) return [];
-  const prices=[...p.prices,...(p.amounts || [])];
+  const amounts=p.amounts || [];
+  const sale=/^(\$\d+(?:\.\d{2})?)\s+(?:reg\.?|was|regular price)\s+(\$\d+(?:\.\d{2})?)$/i.exec(amounts[0] || '');
+  const discount=/^\$(\d+(?:\.\d{2})?)\s+off$/i.exec(amounts[1] || '');
+  const current=sale && dollars(sale[1])<dollars(sale[2]) && (amounts.length===1 ||
+    (amounts.length===2 && discount && Math.round((dollars(sale[2])-dollars(sale[1]))*100)===Math.round(dollars(discount[1])*100)));
+  const prices=[...p.prices,...(current && sale ? [sale[1]] : amounts)];
   return visibleOffer(url,{...p,prices,status:'available for shipping'}).map(o=>({...o,shipping:true}));
 }
