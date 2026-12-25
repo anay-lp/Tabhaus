@@ -225,3 +225,40 @@ test('dated flight fallback preserves airports, day and direction without invent
   for(const other of [q.replace('Boston','New York City'),q.replace('one-way','round trip'),q.replace('flight','nonstop flight')])
     assert.equal(datedFlightSearch(other),'');
 });
+
+test('storefront sizes bind only to the selected variant on the same product',()=>{
+  const {bindStoreSizes,exactOffers}=require('../../dist-service/offerEvidence.js');
+  const url='https://www.reebok.com/products/mens-city-running-shoes',name="Men's Running Shoes";
+  const options=(id,size)=>'id: "'+id+'", selectedOptions: [{name: "Color", value: "Blue"}, {name: "Size", value: "'+size+'"}]';
+  const offers=['111111','222222'].map((id,i)=>({name,url:url+'?variant='+id,price:i?'49.99':'30',currency:'USD',availability:i?'InStock':'OutOfStock'}));
+  const q='cheapest mens running shoes size 10';
+  const data=options('111111',9)+options('222222',10);
+  bindStoreSizes(url+'/other',offers,[data]);
+  assert.deepEqual(exactOffers(q,url,offers),[]);
+  bindStoreSizes(url,offers,[data]);
+  assert.deepEqual(exactOffers(q,url,offers).map(x=>x.price),['49.99']);
+  bindStoreSizes(url,offers,[data+options('222222',11)]);
+  assert.deepEqual(exactOffers(q,url,offers),[]);
+});
+
+test('live fares require a dated one-way selection and a single price for the exact route',()=>{
+  const {datedFare}=require('../../dist-service/researchAgent.js');
+  const q='cheapest one-way flight from Boston to Miami on February 14, 2027';
+  const row='8:10 AM – 11:30 AM BOS – MIA Nonstop $152';
+  const view={oneWay:true,departure:'Feb 14, 2027',rows:[row,row.replace('152','135'),row.replace('152','88').replace('MIA','FLL')]};
+  assert.equal(datedFare(q,view).price,135);
+  for(const extra of [{departure:'Feb 15, 2027'},{oneWay:false},{rows:[row+' $90']},{rows:[row+' Round trip']},{rows:[row.replace('BOS – MIA','MIA – BOS')]}])
+    assert.equal(datedFare(q,{...view,...extra}),undefined);
+});
+test('AirPods discovery keeps the requested generation in the retailer search',()=>{
+  const {listingSeeds}=require('../../dist-service/researchAgent.js');
+  const hits=listingSeeds('find the cheapest new AirPods Pro 2');
+  assert.equal(new URL(hits.find(h=>h.url.includes('www.abt.com')).url).searchParams.get('keywords'),'Apple AirPods Pro 2');
+});
+test('short price questions route to research without turning purchases into lookups',()=>{
+  const {heuristicPlan}=require('../../dist-service/orchestrator.js');
+  const q='cheapest mens running shoes size 10 from a good brand';
+  assert.equal(heuristicPlan(q,false)[0].agentType,'research');
+  assert.equal(heuristicPlan('buy the '+q,false)[0].agentType,'browser');
+  assert.notEqual(heuristicPlan(q+' on this page',false)?.[0].agentType,'research');
+});

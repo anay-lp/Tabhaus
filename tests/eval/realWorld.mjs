@@ -238,7 +238,7 @@ for (const task of tasks) {
     });
     results.push({...r, model: LIVE.model, assessment: grade(r)});
     console.log(`[${r.status}, ${r.seconds}s] ${r.output}`);
-    for (const line of r.log || []) if (/^action: (Detail pages opened|Matching detail pages):/.test(line)) console.log(line);
+    for (const line of r.log || []) if (/^action: (Detail pages opened|Matching detail pages|Discovery evidence|Flight evidence):/.test(line)) console.log(line);
     if (r.cards.length) console.log('Cards:', r.cards.map((c) => c.text.slice(0, 300)).join('\n---\n'));
     if (r.first) console.log(`First run (${r.first.seconds}s, ${r.first.reads} searches/reads): ${r.first.output}\nSecond run searched again: ${r.fresh} (${r.reads} searches/reads)`);
     if (r.fields) console.log('Fields:', JSON.stringify(r.fields), 'Submitted:', JSON.stringify(r.submitted));

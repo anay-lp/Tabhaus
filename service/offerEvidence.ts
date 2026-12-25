@@ -148,3 +148,29 @@ export function exactOffers(topic: string, url: string, offers: Offer[]): Offer[
     !(x.variantGroup && x.variantGroup===y.variantGroup && x.size && y.size && x.size!==y.size && /\bsize\s+\d/i.test(topic)) &&
     (!valid.includes(y) || y.price!==x.price || y.size!==x.size || y.name!==x.name)));
 }
+
+// Match the storefront's explicit size selector to a structured Offer by variant ID.
+// Read only the option fields. Never evaluate publisher JavaScript or infer sizes from SKUs.
+export function bindStoreSizes(page:string, offers:Offer[], scripts:string[]):void {
+  if (!webAddress(page)) return;
+  const root=new URL(page);
+  if (root.hostname!=='www.reebok.com' || !root.pathname.startsWith('/products/')) return;
+  const sizes=new Map<string,Set<string>>();
+  for (const script of scripts.slice(0,4)) {
+    if (script.length>100000) continue;
+    for (const m of script.matchAll(/\bid:\s*"(\d{6,22})",\s*selectedOptions:\s*\[([^\]]{1,1500})\]/g)) {
+      for (const option of m[2].matchAll(/\bname:\s*"Size",\s*value:\s*"(\d{1,2}(?:\.5)?)"/g)) {
+        if (!sizes.has(m[1])) sizes.set(m[1],new Set());
+        sizes.get(m[1])!.add(option[1]);
+      }
+    }
+  }
+  for (const offer of offers) {
+    if (!webAddress(offer.url)) continue;
+    const u=new URL(offer.url);
+    if (u.origin!==root.origin || u.pathname!==root.pathname || u.searchParams.getAll('variant').length!==1) continue;
+    const values=sizes.get(u.searchParams.get('variant')!);
+    if (values?.size===1 && !offer.size) offer.size=[...values][0];
+    else if (values && (values.size!==1 || !values.has(offer.size || ''))) offer.size='';
+  }
+}

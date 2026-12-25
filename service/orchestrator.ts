@@ -27,7 +27,7 @@ import { isDueWorkIntent, isWordPressIntent, missingInfo, saveAnswers } from './
 import { skillCommand } from './skills';
 import { saveTask, unfinishedTask } from './taskStore';
 import { profileManager, profileText } from './profileManager';
-import { runResearch, stripQuestion } from './researchAgent';
+import { listingPlan, runResearch, stripQuestion } from './researchAgent';
 import { parseScheduleRequest, taskScheduler } from './scheduler';
 import type { DeliverableItem } from './toolSandbox';
 import { updateAgentPlan } from './agentVisuals';
@@ -152,6 +152,8 @@ function kindOf(part: string): SubAgentType {
     /\bon (?:this|the) (?:page|site|tab|form)\b/i.test(part)
   ) return pickKind(part) ? 'code' : 'browser';
   if (/^(?:please\s+)?(?:deep\s+)?(?:research|search|look up|find out|find|compare)\b/i.test(part) && !/\b(file|folder|script)\b/i.test(part)) return 'research';
+  if (/^(?:cheapest|lowest|best price|least expensive)\b/i.test(part) &&
+      !/\b(?:buy|order|add|checkout|book|reserve|apply|submit|cart|my|this|these|here)\b/i.test(part) && listingPlan(part)) return 'research';
   if (pickKind(part)) return 'code';
   return /^(?:what|who|when|where|why|how|which|is|are|was|were|does|do|did)\b/i.test(part) && !/\b(?:my|mine|our)\b/i.test(part) ? 'research' : 'browser';
 }

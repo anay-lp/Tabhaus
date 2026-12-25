@@ -4,13 +4,14 @@ import { HUMAN_CHECK, scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } fro
 import { safeHttpUrl } from './browserLoop';
 import { withIsolatedPage } from './headlessBrowser';
 
-import { type Offer, exactOffers, detailKind, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
+import { type Offer, bindStoreSizes, exactOffers, detailKind, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
 export type ItemLink = Offer;
 
 export interface ResearchSource {
   title: string;
   url: string;
   text: string;
+  flightView?: FlightView;
   /** For a live search page: exactly what it searched for, since the page itself often leaves out the year. */
   about?: string;
   /** Each listing starts with its price, then its details on the following lines (Cars.com). */
@@ -357,7 +358,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       await Promise.race([tab.loadURL(url), sleep(14_000, signal)]);
       if (tab.isDestroyed()) return null;
       const grab = () =>
-        safeExecute<{ title: string; text: string; links: string; job: string; cardLinks: string[]; hrefs: string[]; items: ItemLink[]; blocks: string[] }>(
+        safeExecute<{ title: string; text: string; links: string; job: string; cardLinks: string[]; hrefs: string[]; items: ItemLink[]; blocks: string[]; options?: string[]; flightView?: FlightView }>(
           tab,
           `(() => {
             const root = (document.querySelector('article, main, [role="main"], #content') || document.body).cloneNode(true);
@@ -448,13 +449,29 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
             const hrefs = Array.from(new Set(Array.from(document.querySelectorAll('a[href]'))
               .filter(a => !a.closest('header, footer, nav')).map(a => a.href)
               .filter(u => u.startsWith('https://') && u.length <= 600))).slice(0, 800);
-            return { hrefs, blocks, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
+            const options = location.hostname==='www.reebok.com' ? Array.from(document.scripts)
+              .filter(s=>!s.src && s.text.length<100000 && s.text.includes('selectedOptions:'))
+              .slice(0,4).map(s=>s.text) : [];
+            // Form values and accessible flight descriptions are absent from cloned text.
+            let flightView;
+            if (location.hostname==='www.google.com' && location.pathname.startsWith('/travel/flights')) {
+              const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
+              const departure=Array.from(document.querySelectorAll('input[aria-label="Departure"]')).find(visible);
+              const rows=Array.from(document.querySelectorAll('li, [role="listitem"]')).filter(visible)
+                .filter(e=>!e.querySelector('li, [role="listitem"]'))
+                .map(e=>[e.innerText,...Array.from(e.querySelectorAll('[aria-label]')).map(a=>a.getAttribute('aria-label'))].join(' ').slice(0,1800))
+                .filter(t=>/\\$[0-9]/.test(t)).slice(0,50);
+              const oneWay=Array.from(document.querySelectorAll('[role="combobox"], [aria-selected="true"], [role="button"]'))
+                .some(e=>visible(e) && /^one[ -]way$/i.test(e.innerText?.trim()));
+              flightView={departure:departure?.value || '',oneWay,rows};
+            }
+            return { hrefs, blocks, options, flightView, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
           })()`,
           4000
         );
       let page = await grab();
       // Search pages draw their results a few seconds after loading.
-      for (let i = 0; ready && i < 12 && !signal.aborted && !tab.isDestroyed() && !(page && ready.test(page.text)); i++) {
+      for (let i = 0; ready && i < 12 && !signal.aborted && !tab.isDestroyed() && !(page && (page.flightView ? page.flightView.rows.length : ready.test(page.text))); i++) {
         await sleep(1000, signal);
         page = (await grab()) ?? page;
       }
@@ -476,8 +493,9 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       const head = job ? `Posting data: ${job.title}${job.company ? ` at ${job.company}` : ''}${job.datePosted ? `, posted ${job.datePosted}` : ''}${job.remote ? ', remote' : ''}${job.place ? `, ${job.place}` : ''}${job.experience ? `, experience: ${job.experience}` : ''}\n` : '';
       const hrefs = page.hrefs || [];
       const offers = offersFromJson(page.blocks ?? [], tab.getURL() || url, hrefs);
+      if (page.options?.length) bindStoreSizes(tab.getURL() || url,offers,page.options);
       const facts = offers.slice(0, 10).map(({url: _, ...data}) => JSON.stringify(data)).join('\n');
-      return { detailUrls:hrefs.filter(u=>safeHttpUrl(u) && detailKind(u)), offers, title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + (facts ? facts + '\n' : '') + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')), items: (page.items ?? []).filter((x) => !!safeHttpUrl(x.url)) };
+      return { flightView:page.flightView, detailUrls:hrefs.filter(u=>safeHttpUrl(u) && detailKind(u)), offers, title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + (facts ? facts + '\n' : '') + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')), items: (page.items ?? []).filter((x) => !!safeHttpUrl(x.url)) };
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -743,18 +761,41 @@ async function linkItems(topic: string, answer: string, used: ResearchSource[], 
 }
 
 // A results page is never an individual bookable fare.
-// Provide a second dated search only for unambiguous one-way airport pairs.
-export function datedFlightSearch(topic:string) {
-  if (!/\bone[ -]way\b/i.test(topic) || /\b(?:round[ -]trip|return|via|multi[ -]city|non[ -]?stop|direct)\b/i.test(topic)) return '';
+interface FlightView { departure:string; oneWay:boolean; rows:string[] }
+function airportPair(topic:string) {
+  if (!/\bone[ -]way\b/i.test(topic) || /\b(?:round[ -]trip|return|via|multi[ -]city|non[ -]?stop|direct)\b/i.test(topic)) return null;
   const days=datesIn(topic);
   const route=/\bfrom\s+([a-z ]+?)\s+to\s+([a-z ]+?)\s+on\b/i.exec(topic);
-  if (!route || days.length!==1) return '';
+  if (!route || days.length!==1) return null;
   const airports:Record<string,string>={boston:'BOS',miami:'MIA',atlanta:'ATL',denver:'DEN',seattle:'SEA',orlando:'MCO',
     'los angeles':'LAX','san francisco':'SFO','san diego':'SAN','las vegas':'LAS',charlotte:'CLT',raleigh:'RDU'};
   const code=(city:string)=>airports[city.toLowerCase()] || (/^[A-Z]{3}$/.test(city) ? city : '');
   const from=code(route[1]),to=code(route[2]);
-  if (!from || !to || from===to) return '';
+  if (!from || !to || from===to) return null;
+  return {from,to,days};
+}
+
+export function datedFlightSearch(topic:string) {
+  const pair=airportPair(topic);
+  if (!pair) return '';
+  const {from,to,days}=pair;
   return ' [Search '+from+' to '+to+' on '+days[0]+' with KAYAK](https://www.kayak.com/flights/'+from+'-'+to+'/'+days[0]+'?sort=price_a)';
+}
+
+// Only compare single-fare rows for the selected one-way date and exact airport pair.
+export function datedFare(topic:string,view?:FlightView) {
+  const pair=airportPair(topic);
+  if (!pair || !view?.oneWay || datesIn(view.departure)[0]!==pair.days[0] ||
+      /\b(?:before|after|morning|evening|checked|bags?|business|first class|premium|passengers|adults|under|budget|only|airlines?|basic|refundable)\b/i.test(topic)) return;
+  const fares:number[]=[];
+  for (const row of view.rows) {
+    if (/\b(?:round[ -]?trip|return flight|per month|sold out|unavailable|nearby airport|alternative date|separate tickets)\b/i.test(row)) continue;
+    const route=new RegExp('\\b'+pair.from+'\\s*(?:to|[-–—→])\\s*'+pair.to+'\\b');
+    if (!route.test(row) || !/\b(?:nonstop|non-stop|\d+ stops?)\b/i.test(row) || !/\d{1,2}:\d{2}/.test(row)) continue;
+    const amounts=new Set([...row.matchAll(/\$[\d,]+(?:\.\d{2})?/g)].map(m=>dollars(m[0])));
+    if (amounts.size===1 && [...amounts][0]>0) fares.push([...amounts][0]);
+  }
+  if (fares.length) return {from:pair.from,to:pair.to,date:pair.days[0],price:Math.min(...fares)};
 }
 
 export function flightResults(topic: string, answer: string, url: string) {
@@ -995,7 +1036,8 @@ export function listingPlan(q: string) {
   const bedrooms = /\b(\d+)[ -]bedroom/i.exec(q);
   if (place && bedrooms && /\brent\b/i.test(q))
     return {kind:'rent',query:place[1]+' '+(STATE_ABBR[place[2].toLowerCase()] || place[2])+' '+bedrooms[1]+' bedroom apartment for rent',sites:['apartments.com','zillow.com/homedetails','realtor.com/rentals/details']};
-  if (/\bairpods pro\b/i.test(q) && LISTINGS.test(q)) return {kind:'product',query:'Apple AirPods Pro new in stock',sites:['bestbuy.com/product','walmart.com/ip','apple.com/shop/buy-airpods','target.com/p']};
+  const generation=/\bairpods pro\s+(\d+)\b/i.exec(q)?.[1];
+  if (/\bairpods pro\b/i.test(q) && LISTINGS.test(q)) return {kind:'product',query:'Apple AirPods Pro'+(generation ? ' '+generation : '')+' new in stock',sites:['abt.com','bestbuy.com/product','walmart.com/ip','apple.com/shop/buy-airpods','target.com/p']};
   if (/\brunning shoes\b/i.test(q) && /\bsize\s+\d/i.test(q)) return {kind:'product',query:q.replace(/from a good brand/i,''),sites:['zappos.com/p','nike.com/t','runningwarehouse.com','brooksrunning.com']};
   return null;
 }
@@ -1014,9 +1056,13 @@ export function listingSeeds(topic:string):SearchHit[] {
   if (plan.kind!=='product') return [];
   const term=encodeURIComponent(plan.query.replace(/^cheapest\s+/i,'').replace(/ new in stock$/i,''));
   return /airpods/i.test(topic) ? [
+    {title:plan.query,url:'https://www.abt.com/resources/pages/search.php?keywords='+term},
     {title:plan.query,url:'https://www.bestbuy.com/site/searchpage.jsp?st='+term},
     {title:plan.query,url:'https://www.target.com/s?searchTerm='+term},
-  ] : [{title:plan.query,url:'https://www.nike.com/w?q='+term}];
+  ] : [
+    ...(/\bmen['’]?s\b/i.test(topic) ? [{title:plan.query,url:'https://www.reebok.com/collections/mens-running-shoes'}] : []),
+    {title:plan.query,url:'https://www.nike.com/w?q='+term}
+  ];
 }
 
 export function checkedVehicle(topic:string, p:ResearchSource): Offer[] {
@@ -1135,6 +1181,15 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
       const city=plan.query.split(/ [A-Z]{2} \d/)[0].toLowerCase().replace(/\s+/g,'-');
       if (!new URL(u).pathname.startsWith('/view/d/'+city+'-')) return;
     }
+    if (new URL(u).hostname==='www.abt.com' && /airpods/i.test(topic) && /airpods-pro-\d+-/i.test(u) && !/case-|accessor|replacement/i.test(u)) {
+      urls.add(u);
+      return;
+    }
+    if (new URL(u).hostname==='www.reebok.com' && /running shoes/i.test(topic)) {
+      if (!/mens-.*running-shoes/i.test(u) || /womens-|kids-/i.test(u)) return;
+      urls.add(u.split('?')[0]);
+      return;
+    }
     if (!label) { unlabeled.add(u); return; }
     if (plan.kind==='product' && !(/airpods/i.test(topic) ? /airpods.+pro/i : /running|sneaker/i).test(label+' '+u)) return;
     if (plan.kind==='product' && /airpods/i.test(topic) && /bundle|accessory.kit|replacement|case.for|refurbished/i.test(label+' '+u)) return;
@@ -1159,6 +1214,11 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
       if (candidate(x,'',topic)) checked.push(x);
     }
   };
+  o.log('action','Discovery evidence: '+listingSeeds(topic).map(seed=>{
+    const host=new URL(seed.url).hostname;
+    const p=pages.find(x=>new URL(x.url).hostname===host);
+    return host+'='+(p ? (p.detailUrls?.length || 0) : 'unreadable');
+  }).join(', '));
   pages.forEach(evaluate);
   const opened = new Set<string>();
   const scan = async () => {
@@ -1284,7 +1344,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
       page = null;
     }
     // A live search without a single price did not load (an error page, an empty shell).
-    if (page && live && !/\$\s?\d/.test(page.text)) page = null;
+    if (page && live && !page.flightView?.rows.length && !/\$\s?\d/.test(page.text)) page = null;
     remember(hit.url, !!page);
     if (page) o.log('action', `Read: ${page.title.slice(0, 70)}`);
     else if (live) missedLive.push(hit.title.includes(':') ? hit.title.replace(/:\s*/, ' (').replace(/, cheapest first$/, '') + ')' : hit.title);
@@ -1295,6 +1355,13 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   const route = direct.find(d=>d.title==='Google Flights search');
   const departure=route && datesIn(topic)[0];
   const liveFlight=route && pages[picked.indexOf(route)];
+  if (route) o.log('action','Flight evidence: rows='+ (liveFlight?.flightView?.rows.length || 0)+', date='+!!liveFlight?.flightView?.departure+', one way='+!!liveFlight?.flightView?.oneWay);
+  if (route && liveFlight?.flightView && airportPair(topic)) {
+    const fare=datedFare(topic,liveFlight.flightView);
+    const link=route.url.replace(/\(/g,'%28').replace(/\)/g,'%29');
+    if (fare) return {output:'Lowest one-way fare I found for '+fare.from+' to '+fare.to+' on '+fare.date+': $'+fare.price+' [Check Google Flights]('+link+').',sources:[liveFlight]};
+    return {output:'I couldn’t confirm a fare for that exact route and date. [Check Google Flights]('+link+').'+datedFlightSearch(topic),sources:[]};
+  }
   if (route && departure && (!liveFlight || !datesIn(liveFlight.text).includes(departure) ||
       (/\bone[ -]way/i.test(topic) && !/\bone[ -]way/i.test(liveFlight.text)))) {
     return {output:'I couldn’t verify a live fare for the requested date. [Check the route and dates on Google Flights]('+route.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+').'+datedFlightSearch(topic), sources:[]};
