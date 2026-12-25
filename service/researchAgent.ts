@@ -382,6 +382,7 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
     const next=response.headers.get('location');
     if (!next) break;
     const to=new URL(next,response.url);
+    if (flights) log?.('action','Page evidence: flight redirect '+(to.origin!==u.origin ? 'external' : to.pathname.startsWith('/travel/flights') ? 'results' : 'outside results'));
     if (to.origin!==u.origin || to.username || to.password ||
         !(flights ? /^\/travel\/flights(?:\/search)?\/?$/.test(to.pathname) :
           vehicle ? to.pathname.startsWith('/cars-for-sale/') : to.pathname===u.pathname)) break;
@@ -547,6 +548,19 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               const oneWay=Array.from(document.querySelectorAll('[role="combobox"], [aria-selected="true"], [role="button"]'))
                 .some(e=>visible(e) && /^one[ -]way$/i.test(e.innerText?.trim()));
               flightView={departure:departure?.value || '',oneWay,rows};
+            }
+            if ((location.hostname==='www.kayak.com' && location.pathname.startsWith('/flights/')) ||
+                (location.hostname==='www.expedia.com' && location.pathname==='/Flights-Search')) {
+              const visible=e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
+              const labels=Array.from(document.querySelectorAll('button, [role="button"], [role="combobox"], input, [aria-selected="true"]'))
+                .filter(visible).map(e=>[e.innerText,e.value,e.getAttribute('aria-label')].filter(Boolean).join(' ').trim());
+              const oneWay=labels.some(t=>/\\bone[ -]way\\b/i.test(t) && !/round[ -]?trip/i.test(t));
+              const departure=labels.find(t=>t.length<100 && /\\b(?:depart|departure|leaving|date|sun|mon|tue|wed|thu|fri|sat)\\b/i.test(t) &&
+                /\\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\s+\\d{1,2}\\b/i.test(t)) || '';
+              const rows=Array.from(document.querySelectorAll('[data-resultid], [data-test-id="offer-listing"], [data-stid="offer-listing"], .nrc6, li[role="listitem"]'))
+                .filter(visible).map(e=>[e.innerText,...Array.from(e.querySelectorAll('[aria-label]')).map(a=>a.getAttribute('aria-label'))].join(' ').slice(0,2200))
+                .filter(t=>/\\$[0-9]/.test(t)).slice(0,60);
+              flightView={oneWay,departure,rows};
             }
             return { hrefs, blocks, options, flightView, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
           })()`,
@@ -858,6 +872,18 @@ function airportPair(topic:string) {
   return {from,to,days};
 }
 
+export function alternateFlightPages(topic:string) {
+  const pair=airportPair(topic);
+  if (!pair) return [];
+  const {from,to,days}=pair;
+  const [year,month,day]=days[0].split('-');
+  const leg='from:'+from+',to:'+to+',departure:'+month+'/'+day+'/'+year+'TANYT';
+  return [
+    {title:'KAYAK',url:'https://www.kayak.com/flights/'+from+'-'+to+'/'+days[0]+'?sort=price_a'},
+    {title:'Expedia',url:'https://www.expedia.com/Flights-Search?trip=oneway&leg1='+encodeURIComponent(leg)+'&passengers=adults:1&options=cabinclass:economy&mode=search'}
+  ];
+}
+
 export function datedFlightSearch(topic:string) {
   const pair=airportPair(topic);
   if (!pair) return '';
@@ -874,7 +900,10 @@ export function datedFare(topic:string,view?:FlightView) {
   for (const row of view.rows) {
     if (/\b(?:round[ -]?trip|return flight|per month|sold out|unavailable|nearby airport|alternative date|separate tickets)\b/i.test(row)) continue;
     const route=new RegExp('\\b'+pair.from+'\\s*(?:to|[-–—→])\\s*'+pair.to+'\\b');
-    if (!route.test(row) || !/\b(?:nonstop|non-stop|\d+ stops?)\b/i.test(row) || !/\d{1,2}:\d{2}/.test(row)) continue;
+    const codes=row.match(/\b[A-Z]{3}\b/g)?.filter(code=>!['USD','EST','EDT','PST','PDT','CST','CDT'].includes(code)) || [];
+    const pairOnly=codes.length===2 && codes[0]===pair.from && codes[1]===pair.to;
+    if ((!route.test(row) && !pairOnly) || !/\b(?:nonstop|non-stop|\d+ stops?)\b/i.test(row) || !/\d{1,2}:\d{2}/.test(row)) continue;
+    if (/\b(?:CAD|AUD|NZD|MXN|per month|installments?|roundtrip|per night)\b|(?:CA|AU|C)\$/i.test(row)) continue;
     const amounts=new Set([...row.matchAll(/\$[\d,]+(?:\.\d{2})?/g)].map(m=>dollars(m[0])));
     if (amounts.size===1 && [...amounts][0]>0) fares.push([...amounts][0]);
   }
@@ -1463,11 +1492,24 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   const departure=route && datesIn(topic)[0];
   const liveFlight=route && pages[picked.indexOf(route)];
   if (route) o.log('action','Flight evidence: rows='+ (liveFlight?.flightView?.rows.length || 0)+', date='+!!liveFlight?.flightView?.departure+', one way='+!!liveFlight?.flightView?.oneWay);
-  if (route && liveFlight?.flightView && airportPair(topic)) {
-    const fare=datedFare(topic,liveFlight.flightView);
+  if (route && airportPair(topic)) {
     const link=route.url.replace(/\(/g,'%28').replace(/\)/g,'%29');
-    if (fare) return {output:'Lowest one-way fare I found for '+fare.from+' to '+fare.to+' on '+fare.date+': $'+fare.price+' [Check Google Flights]('+link+').',sources:[liveFlight]};
-    return {output:'I couldn’t confirm a fare for that exact route and date. [Check Google Flights]('+link+').'+datedFlightSearch(topic),sources:[]};
+    const fare=datedFare(topic,liveFlight?.flightView);
+    if (liveFlight && fare) return {output:'Lowest one-way fare I found for '+fare.from+' to '+fare.to+' on '+fare.date+' is $'+fare.price+'. [Check Google Flights]('+link+').',sources:[liveFlight]};
+    const backups=await pool(alternateFlightPages(topic),2,async hit=>{
+      const p=await readPageIsolated(hit.url,o.signal,/\$\d/).catch(()=>null);
+      const view=p && !isBlockedPage(p) && new URL(p.url).origin===new URL(hit.url).origin ? p.flightView : undefined;
+      o.log('action','Flight evidence: '+hit.title+' rows='+(view?.rows.length || 0)+', date='+!!view?.departure+', one way='+!!view?.oneWay);
+      const quote=datedFare(topic,view);
+      return p && quote ? {quote,hit,p} : null;
+    });
+    if (o.signal.aborted) throw Error('Aborted');
+    const best=backups.filter(x=>x!==null).sort((a,b)=>a.quote.price-b.quote.price)[0];
+    if (best) {
+      const {quote,hit,p}=best;
+      return {output:'Lowest one-way fare I found for '+quote.from+' to '+quote.to+' on '+quote.date+' is $'+quote.price+'. [Check '+hit.title+']('+hit.url+').',sources:[p]};
+    }
+    return {output:'I couldn’t confirm a one-way fare for that exact route and date. [Check Google Flights]('+link+').'+datedFlightSearch(topic),sources:[]};
   }
   if (route && departure && (!liveFlight || !datesIn(liveFlight.text).includes(departure) ||
       (/\bone[ -]way/i.test(topic) && !/\bone[ -]way/i.test(liveFlight.text)))) {

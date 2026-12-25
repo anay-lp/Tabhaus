@@ -301,3 +301,16 @@ test('vehicle seeds include the normalized year, make and model and never verify
   assert.ok(seeds.some(h=>h.url==='https://www.kbb.com/cars-for-sale/all/2023/ford/f150'));
   assert.ok(seeds.every(h=>!detailKind(h.url)));
 });
+
+test('alternate flight searches keep the date and reject off-route fares or non-US currencies',()=>{
+  const {alternateFlightPages,datedFare}=require('../../dist-service/researchAgent.js');
+  const q='cheapest one-way flight from Boston to Miami on February 14, 2027';
+  const pages=alternateFlightPages(q);
+  assert.equal(pages.length,2);
+  assert.equal(new URL(pages[1].url).searchParams.get('leg1'),'from:BOS,to:MIA,departure:02/14/2027TANYT');
+  const view=rows=>({oneWay:true,departure:'Sun, Feb 14, 2027',rows});
+  const row='8:10 AM BOS 11:30 AM MIA Nonstop $182';
+  assert.equal(datedFare(q,view([row])).price,182);
+  assert.equal(datedFare(q,view([row.replace('MIA','FLL'),row+' CAD'])),undefined);
+  assert.deepEqual(alternateFlightPages(q.replace('one-way','round trip')),[]);
+});
