@@ -1,3 +1,4 @@
+import { withinBudget, productMatches } from './listingIntent';
 export interface Offer {
   name: string;
   url: string;
@@ -96,8 +97,7 @@ export function fitsOffer(topic: string, price: string | undefined, x: Offer): b
   if (x.currency && x.currency !== 'USD' && (price?.includes('$') || topic.includes('$'))) return false;
   const value = dollars(x.price);
   if (price && (!Number.isFinite(value) || dollars(price) !== value)) return false;
-  const limit = /\b(under|below|at most|up to)\s*\$?([\d,]+(?:\.\d+)?)/i.exec(topic);
-  if (limit && !(value < dollars(limit[2]) || (/at most|up to/i.test(limit[1]) && value === dollars(limit[2])))) return false;
+  if (!withinBudget(topic,value)) return false;
   const size = /\bsize\s+(\w+(?:\.\d+)?)/i.exec(topic)?.[1];
   if (size && (x.size?.toLowerCase() !== size.toLowerCase() || !x.availability)) return false;
   const pack = /\b(\d+)[ -]?(?:pack|count|ct)\b/i;
@@ -131,7 +131,7 @@ export function airpodsAccessory(name:string) {
   return /\b(?:accessor(?:y|ies)|replacement|covers?|protective|skin|ear tips?|single earbud|left only|right only|case only|case for|charging case for|airpods pro(?: \d+)? (?:charging )?cases?)\b/i.test(name);
 }
 
-export function exactOffers(topic: string, url: string, offers: Offer[]): Offer[] {
+export function exactOffers(topic: string, url: string, offers: Offer[], terms?:string[]): Offer[] {
   const kind = detailKind(url);
   if (!kind) return [];
   const path = (s:string) => new URL(s).origin + new URL(s).pathname.replace(/\/$/, '');
@@ -140,6 +140,7 @@ export function exactOffers(topic: string, url: string, offers: Offer[]): Offer[
     if (!(dollars(x.price) > 0) || x.currency !== 'USD' || !fitsOffer(topic, x.price, x)) return false;
     if (kind === 'rent') return !!x.city && !!x.beds && /\brent(?:al)?\b/i.test(topic) && !!x.rental;
     if (kind !== 'product' || !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability || '')) return false;
+    if (terms) return productMatches(terms,x.name);
     if (/\bairpods pro\b/i.test(topic)) {
       if (!/\bairpods pro\b/i.test(x.name) || airpodsAccessory(x.name) || /renewed|refurbished/i.test(x.name)) return false;
       if (!/\bbundle\b/i.test(topic) && /\bbundle\b|accessory kit/i.test(x.name)) return false;

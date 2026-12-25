@@ -152,8 +152,7 @@ function kindOf(part: string): SubAgentType {
     /\bon (?:this|the) (?:page|site|tab|form)\b/i.test(part)
   ) return pickKind(part) ? 'code' : 'browser';
   if (/^(?:please\s+)?(?:deep\s+)?(?:research|search|look up|find out|find|compare)\b/i.test(part) && !/\b(file|folder|script)\b/i.test(part)) return 'research';
-  if (/^(?:cheapest|lowest|best price|least expensive)\b/i.test(part) &&
-      !/\b(?:buy|order|add|checkout|book|reserve|apply|submit|cart|my|this|these|here)\b/i.test(part) && listingPlan(part)) return 'research';
+  if (!ON_PAGE.test(part) && !MY_ACCOUNT.test(part) && listingPlan(part)) return 'research';
   if (pickKind(part)) return 'code';
   return /^(?:what|who|when|where|why|how|which|is|are|was|were|does|do|did)\b/i.test(part) && !/\b(?:my|mine|our)\b/i.test(part) ? 'research' : 'browser';
 }
@@ -261,7 +260,9 @@ export function heuristicPlan(goal: string, hasAttachment: boolean): Draft[] | n
   if (/^(?:please\s+|can you\s+|could you\s+)*(?:go to|open|visit|navigate to|log ?in to|sign ?in to)\b/i.test(goal) && !isEmailWorkflowIntent(goal) && !isGameWorkflowIntent(goal) && !pickKind(goal)) {
     return [{ title: 'Work in the browser', agentType: 'browser', input: goal }];
   }
-  const parts = splitCompound(goal);
+  const split=splitCompound(goal);
+  const parts=split.length>1 && listingPlan(goal) && split.slice(1).every(s=>
+    /^(?:give|send|show|share) me (?:a |the )?(?:direct |product |listing |price |and |the |a |link |url )*(?:link|url|price)[.!?]?$/i.test(s)) ? [goal] : split;
   if (isPageQuestion(goal) || isPageQuestion(parts[0] ?? '')) {
     // "Summarize this page and email it to Sam" / "translate this page and save it as a PDF": read first, then deliver.
     const rest = parts.slice(1).map((p) => ({ p, k: kindOf(p) }));

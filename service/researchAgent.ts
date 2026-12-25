@@ -1,3 +1,4 @@
+import { listingIntent, withinBudget, productTerms, productMatches } from './listingIntent';
 import { askRole, askRoleJson, type RoutingSettings } from './modelRouter';
 import { safeExecute } from './agentVisuals';
 import { HUMAN_CHECK, scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } from './agentContext';
@@ -228,7 +229,7 @@ function carAsked(question: string): Car | null {
   // Listing sites file it as "F-150"; people type "f150" and "crv".
   q = q.replace(/\bf-?([1-4]50)\b/gi, 'F-$1').replace(/\b([ch])r-?v\b/gi, (_m, l: string) => `${l.toUpperCase()}R-V`);
   const car = new RegExp(`\\b((?:19|20)\\d{2})\\s+(${MAKES})\\s+([a-z0-9][a-z0-9-]*)(?:\\s+([a-z0-9][a-z0-9-]*))?`, 'i').exec(q);
-  if (!car || !LISTINGS.test(q)) return null;
+  if (!car || (!LISTINGS.test(q) && !listingIntent(q).shopping)) return null;
   const make = { chevy: 'chevrolet', vw: 'volkswagen', mercedes: 'mercedes-benz' }[car[2].toLowerCase()] ?? car[2].toLowerCase().replace(/\s+/g, '_');
   // Two-word models ("Model 3", "Grand Cherokee", "Silverado 1500"); Cars.com writes spaces and hyphens as "_".
   const first = car[3].toLowerCase();
@@ -1147,18 +1148,25 @@ async function companyPages(name: string, wantsValue: boolean, signal: AbortSign
 
 // Search for detail pages before asking the model to summarize comparison sites.
 export function listingPlan(q: string) {
-  if (!/\b(cheapest|lowest|best price|least expensive)\b/i.test(q) ||
-      /\b(compare|versus|and|or|near|within|ship|shipping|delivered|only|except|excluding|below|over|under|around|used|refurbished|black|white|blue|red|case|accessories|tips|replacement|kids|women|nike|adidas|asics|brooks|hoka|saucony)\b/i.test(q)) return null;
+  const intent=listingIntent(q);
+  if (!intent.shopping || intent.action || intent.multiple) return null;
+  q=intent.core;
+  if (/\b(near|within|ship|shipping|delivered|only|except|excluding|over|around|used|refurbished|case|accessories|tips|replacement)\b/i.test(q)) return null;
   const car = carAsked(q);
-  if (car && !/\b(in|near|ship|deliver|within|under|over|miles)\b/i.test(q))
+  if (car && !/\b(in|near|ship|deliver|within|over|miles)\b/i.test(q))
     return {kind:'car', query:[car.year,car.label,car.name,'for sale'].join(' '), sites:['kbb.com/cars-for-sale/vehicle','autotrader.com/cars-for-sale/vehicle','carvana.com/vehicle','carmax.com/car']};
   const place = /\b(?:in|near)\s+([a-z ]+),\s*([a-z ]+?)(?:\s+right now|[.?!]|$)/i.exec(q);
   const bedrooms = /\b(\d+)[ -]bedroom/i.exec(q);
   if (place && bedrooms && /\brent\b/i.test(q))
     return {kind:'rent',query:place[1]+' '+(STATE_ABBR[place[2].toLowerCase()] || place[2])+' '+bedrooms[1]+' bedroom apartment for rent',sites:['apartments.com','zillow.com/homedetails','realtor.com/rentals/details']};
   const generation=/\bairpods pro\s+(\d+)\b/i.exec(q)?.[1];
-  if (/\bairpods pro\b/i.test(q) && LISTINGS.test(q)) return {kind:'product',query:'Apple AirPods Pro'+(generation ? ' '+generation : '')+' new in stock',sites:['abt.com','bestbuy.com/product','walmart.com/ip','apple.com/shop/buy-airpods','target.com/p']};
-  if (/\brunning shoes\b/i.test(q) && /\bsize\s+\d/i.test(q)) return {kind:'product',query:q.replace(/from a good brand/i,''),sites:['zappos.com/p','nike.com/t','runningwarehouse.com','brooksrunning.com']};
+  if (/\b(?:airpods pro|running shoes)\b/i.test(q) && /\b(black|white|blue|red|kids|women|nike|adidas|asics|brooks|hoka|saucony)\b/i.test(q)) return null;
+  if (/\bairpods pro\b/i.test(q)) return {kind:'product',query:'Apple AirPods Pro'+(generation ? ' '+generation : '')+' new in stock',sites:['abt.com','bestbuy.com/product','walmart.com/ip','apple.com/shop/buy-airpods','target.com/p']};
+  if (/\brunning shoes\b/i.test(q) && /\bsize\s+\d/i.test(q)) return {kind:'product',query:[/\bmen'?s\b/i.test(q)?'mens':'','running shoes',/size\s+\d+(?:\.\d+)?/i.exec(q)?.[0]].join(' ').trim(),sites:['zappos.com/p','nike.com/t','runningwarehouse.com','brooksrunning.com']};
+  const sellers=shopsIn(q);
+  const terms=productTerms(q).filter(w=>!sellers.includes(w));
+  if (sellers.length===1 && terms.length>=2 && terms.length<=9 && !/\b(car|hotel|flight|rent|airpods|running shoes)\b/i.test(q))
+    return {kind:'product',query:terms.join(' '),sites:[sellers[0]+'.com'],terms};
   return null;
 }
 
@@ -1186,6 +1194,11 @@ export function listingSeeds(topic:string):SearchHit[] {
   }
   if (plan.kind!=='product') return [];
   const term=encodeURIComponent(plan.query.replace(/^cheapest\s+/i,'').replace(/ new in stock$/i,''));
+  if (plan.terms) {
+    const paths:Record<string,string>={'target.com':'s?searchTerm=','walmart.com':'search?q=','bestbuy.com':'site/searchpage.jsp?st=','amazon.com':'s?k=','staples.com':'search?query='};
+    const host=plan.sites[0];
+    return paths[host] ? [{title:plan.query,url:'https://www.'+host+'/'+paths[host]+term}] : [];
+  }
   return /airpods/i.test(topic) ? [
     {title:plan.query,url:'https://www.abt.com/resources/pages/search.php?keywords='+term},
     {title:plan.query,url:'https://www.bestbuy.com/site/searchpage.jsp?st='+term},
@@ -1281,6 +1294,7 @@ export function detailLead(topic:string,p:ResearchSource):boolean {
     return new RegExp('\\b'+city[1]+',?\\s+'+state+'\\b','i').test(head) &&
       new RegExp('\\b'+beds+'[ -]*(?:beds?|bedrooms?|br|bd)\\b','i').test(head);
   }
+  if (plan.terms) return productMatches(plan.terms,p.title) && candidate({url:p.url,name:p.title},'',topic);
   if (/airpods/i.test(topic)) return /\bairpods pro\b/i.test(p.title) &&
     !airpodsAccessory(p.title) && !/bundle|accessory|case for|replacement|refurbished|renewed|ear tips|covers?|used|case only/i.test(p.title);
   return /\bmen['’]?s\b/i.test(p.title) && /\brunning\b/i.test(p.title) && /\bshoes?\b/i.test(p.title);
@@ -1325,6 +1339,10 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
       urls.add(u.split('?')[0]);
       return;
     }
+    if (plan.terms) {
+      if (candidate({url:u,name:label},'',topic) && productMatches(plan.terms,label+' '+u)) urls.add(u);
+      return;
+    }
     if (!label) { unlabeled.add(u); return; }
     if (plan.kind==='product' && !(/airpods/i.test(topic) ? /airpods.+pro/i : /running|sneaker/i).test(label+' '+u)) return;
     if (plan.kind==='product' && /airpods/i.test(topic) && /bundle|accessory.kit|replacement|case.for|refurbished/i.test(label+' '+u)) return;
@@ -1344,8 +1362,8 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
     if (key.hostname==='www.apple.com') key.search='';
     key.hash='';
     if (detailLead(topic,p) && !leads.has(key.href)) leads.set(key.href,p);
-    if (plan.kind==='car') checked.push(...checkedVehicle(topic,p));
-    else for (const x of exactOffers(topic,p.url,plan.kind==='rent' && !p.offers?.some(x=>x.rental && x.price) ? rentalFromPage(p) : (p.offers || []))) {
+    if (plan.kind==='car') checked.push(...checkedVehicle(topic,p).filter(x=>withinBudget(topic,dollars(x.price))));
+    else for (const x of exactOffers(topic,p.url,plan.kind==='rent' && !p.offers?.some(x=>x.rental && x.price) ? rentalFromPage(p) : (p.offers || []),plan.terms)) {
       if (candidate(x,'',topic)) checked.push(x);
     }
   };
@@ -1399,7 +1417,8 @@ export function offerAnswer(topic:string, offers:Offer[]) {
 }
 
 export async function runResearch(goal: string, o: ResearchOptions): Promise<{ output: string; sources: ResearchSource[] }> {
-  const topic = stripQuestion(goal) || goal;
+  const original = stripQuestion(goal) || goal;
+  const topic = listingPlan(original) ? original.replace(/’/g,"'").replace(/\bsize\s*:\s*(\d)/ig,'size $1') : original;
   o.progress('Planning searches');
   let queries: string[] = [];
   try {
@@ -1423,16 +1442,17 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     if (o.signal.aborted) throw err;
   }
   // "Compare Stripe, Figma, Canva and Notion": each name gets its own search, or the later ones go missing.
-  const each = namedItems(topic);
+  const listing = listingPlan(topic);
+  const each = listing ? [] : namedItems(topic);
   const asked = each.length ? attributesAsked(topic) : '';
   queries = each.length
     ? [...each.map((n) => `${n} ${asked}`.trim().slice(0, 100)), ...queries].slice(0, Math.max(4, each.length))
     : [...new Set([topic.slice(0, 120), ...queries])].slice(0, 4);
 
+  const plan = listing;
+  if (plan) queries = [plan.query, ...plan.sites.map(site=>'site:'+site+' '+plan.query), ...queries.slice(1)].slice(0,5);
   o.progress(`Searching ${queries.length} queries in parallel`);
-  o.log('action', `Searching: ${queries.map((q) => `"${q}"`).join(', ')}`);
-  const plan = listingPlan(topic);
-  if (plan && !each.length) queries = [queries[0], ...plan.sites.map(site=>'site:'+site+' '+plan.query), ...queries.slice(1)].slice(0,5);
+  o.log('action','Searching: '+queries.join(', '));
   const results = await pool([...new Set(queries)], 4, async q => {
     const hits = await webSearch(q, o.signal).catch(() => [] as SearchHit[]);
     if (hits.length || o.signal.aborted) return hits;
@@ -1604,6 +1624,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   const leads=new Map<string,ResearchSource>();
   const matches = await discoverOffers(topic,readable,results.flat(),o,leads);
   o.log('action','Matching detail pages: '+leads.size);
+  if (!matches.length && !leads.size && plan?.terms) {
+    const search=listingSeeds(topic)[0];
+    if (search) return {output:'I couldn’t verify a matching in-stock item and price. [Check the retailer search]('+search.url+').',sources:[]};
+  }
   if (!matches.length && !leads.size && plan?.kind==='car') {
     const alternatives=listingSeeds(topic).slice(0,3).map(h=>'['+new URL(h.url).hostname+']('+h.url+')');
     return {output:'I couldn’t confirm the price of an individual vehicle. Search '+plan.query+' on '+alternatives.join(', ')+'.',sources:[]};
@@ -1619,7 +1643,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const warning=size ? 'Stock and final pricing for size '+size+' could not be verified.' : 'Availability and all requested details could not be verified.';
     return {output:'**Unverified options**\n\n'+warning+' Any prices shown are advertised prices only.\n\n'+rows.join('\n'),sources};
   }
-  if (matches.length && !/\b(compare|versus|and|or|near|within|shipping|delivered|only|except|excluding)\b/i.test(topic)) {
+  if (plan && matches.length) {
     return {output:offerAnswer(topic,matches), sources:matches.slice(0,3).map(x=>({url:x.url,title:x.name,text:x.price || ''}))};
   }
   const relevant = readable.filter((p) => onTopic(topic, p) || !!p.about || / \(posting\)$/.test(p.title));

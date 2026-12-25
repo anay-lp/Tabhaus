@@ -321,3 +321,36 @@ test('public flight query preserves origin, destination, date and extra restrict
   assert.equal(new URL(flightLookupUrl(q,'original')).searchParams.get('q'),'One way flights from Boston to Miami on February 14 2027');
   assert.equal(flightLookupUrl(q+' after noon','original'),'original');
 });
+
+test('equivalent wording takes the same research path across product types',async()=>{
+  const {listingPlan}=require('../../dist-service/researchAgent.js');
+  const {heuristicPlan}=require('../../dist-service/orchestrator.js');
+  const {wording}=await import('../eval/wording.mjs');
+  const pairs=['sedan','gear','shoes'].map(id=>wording.filter(x=>x.id.startsWith(id)).map(x=>x.prompt));
+  pairs.push(['Find the cheapest 2020 Honda Civic. Include the price and a link.','How little could I pay for a 2020 Honda Civic?'],
+    ['Find wireless keyboards under $65 at Walmart','Show me wireless keyboards below $65 at Walmart'],
+    ['Lowest price for a ceramic coffee mug at Target','Find the most affordable ceramic coffee mug at Target']);
+  for(const pair of pairs){
+    const plans=pair.map(listingPlan);
+    assert.ok(plans.every(Boolean),pair.join(' / '));
+    assert.equal(plans[0].kind,plans[1].kind);
+    assert.equal(plans[0].query.toLowerCase(),plans[1].query.toLowerCase());
+    for(const q of pair) assert.deepEqual(heuristicPlan(q,false)?.map(x=>x.agentType),['research'],q);
+  }
+});
+test('budget boundaries, accessories and separate actions survive normalization',()=>{
+  const {listingPlan}=require('../../dist-service/researchAgent.js');
+  const {exactOffers}=require('../../dist-service/offerEvidence.js');
+  const url='https://www.walmart.com/ip/534321';
+  const item={url,name:'Wireless Keyboard',currency:'USD',availability:'InStock',price:'42'};
+  const check=(budget,x=item)=>{
+    const q='Find a wireless keyboard at Walmart '+budget;
+    return exactOffers(q,url,[x],listingPlan(q).terms);
+  };
+  assert.equal(check('below $42').length,0);
+  assert.equal(check('no more than $42').length,1);
+  assert.equal(check('under $43',{...item,name:'Wireless Keyboard Cover'}).length,0);
+  assert.equal(check('under $43',{...item,availability:'OutOfStock'}).length,0);
+  for(const q of ['cheapest running shoes size 8 and socks','cheapest 2020 Honda Civic and order it','cheapest 2020 Honda Civic in Texas','cheapest running shoes size 9 or 10'])
+    assert.equal(listingPlan(q),null,q);
+});
