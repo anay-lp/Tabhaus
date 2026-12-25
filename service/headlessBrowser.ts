@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright';
@@ -159,6 +160,56 @@ export async function openBackgroundTab(url = 'about:blank'): Promise<HeadlessTa
 // Research reads: a fresh, cookie-less context for each page
 // ---------------------------------------------------------------------------
 
+// Temporary storefront sessions share a retailer's locale and fulfillment
+// selection only within one research task. Every read still navigates afresh.
+interface StoreVisit {
+  context: Promise<BrowserContext>;
+  queue: Promise<void>;
+}
+interface ShoppingSession {
+  browser?: Promise<Browser>;
+  stores: Map<string,StoreVisit>;
+}
+const shopping=new AsyncLocalStorage<ShoppingSession>();
+
+export async function withShoppingSession<T>(run:()=>Promise<T>):Promise<T> {
+  const session:ShoppingSession={stores:new Map()};
+  try {
+    return await shopping.run(session,run);
+  } finally {
+    await session.browser?.then(b=>b.close()).catch(()=>{});
+  }
+}
+
+export async function withStorePage<T>(url:string,signal:AbortSignal,read:(tab:HeadlessTab)=>Promise<T>):Promise<T> {
+  const session=shopping.getStore();
+  if (!session) return withIsolatedPage(undefined,read);
+  const origin=new URL(url).origin;
+  let visit=session.stores.get(origin);
+  if (!visit) {
+    const visible=process.env.TABHAUS_SHOW_RESEARCH==='1' ||
+      (process.platform==='darwin' && !process.env.CI && process.env.TABHAUS_SHOW_RESEARCH!=='0');
+    session.browser ??= firstThatStarts(o=>chromium.launch({...o,headless:!visible}));
+    const context=session.browser.then(b=>b.newContext({acceptDownloads:false,permissions:[],viewport:{width:1200,height:900},serviceWorkers:'block'}));
+    visit={context,queue:Promise.resolve()};
+    session.stores.set(origin,visit);
+  }
+  const {context,queue}=visit;
+  const result=queue.then(async()=>{
+    signal.throwIfAborted();
+    const ctx=await context;
+    const page=await ctx.newPage();
+    try {
+      signal.throwIfAborted();
+      return await read(new HeadlessTab(page));
+    } finally {
+      await page.close().catch(()=>{});
+    }
+  });
+  visit.queue=result.then(()=>{},()=>{});
+  return result;
+}
+
 let isolated: Promise<Browser> | null = null;
 let isolatedUsers = 0;
 let isolatedIdle: NodeJS.Timeout | null = null;
@@ -207,6 +258,8 @@ export async function withIsolatedPage<T>(userAgent: string | undefined, fn: (ta
 
 /** Closes every headless browser (quitting). */
 export async function closeHeadless(): Promise<void> {
+  if (isolatedIdle) clearTimeout(isolatedIdle);
+  isolatedIdle=null;
   const b = background;
   background = null;
   const i = isolated;

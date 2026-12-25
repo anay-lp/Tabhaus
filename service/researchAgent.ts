@@ -3,7 +3,7 @@ import { askRole, askRoleJson, type RoutingSettings } from './modelRouter';
 import { safeExecute } from './agentVisuals';
 import { HUMAN_CHECK, scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } from './agentContext';
 import { safeHttpUrl } from './browserLoop';
-import { withIsolatedPage } from './headlessBrowser';
+import { withIsolatedPage, withShoppingSession, withStorePage, type HeadlessTab } from './headlessBrowser';
 
 import { type Offer, type StockPanel, shippingOffer, listingEvidence, comparisonQueue, rankedOffers, visibleOffer, airpodsAccessory, bindStoreSizes, exactOffers, detailKind, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
 export type ItemLink = Offer;
@@ -438,7 +438,7 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
 export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp, flightTopic?:string, waitFor?:'listing'|'product'): Promise<ResearchSource | null> {
   if (signal.aborted || !safeHttpUrl(url)) return null;
   const storefront=waitFor==='product' || waitFor==='listing';
-  return withIsolatedPage(storefront ? undefined : UA, async (tab) => {
+  const read=async (tab:HeadlessTab):Promise<ResearchSource|null> => {
     const onAbort = () => void tab.close();
     signal.addEventListener('abort', onAbort, { once: true });
     try {
@@ -738,7 +738,8 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
-  }).catch(() => null);
+  };
+  return (storefront ? withStorePage(url,signal,read) : withIsolatedPage(UA,read)).catch(()=>null);
 }
 
 async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -1583,6 +1584,11 @@ export function offerAnswer(topic:string, offers:Offer[]) {
 }
 
 export async function runResearch(goal: string, o: ResearchOptions): Promise<{ output: string; sources: ResearchSource[] }> {
+  const plan=listingPlan(stripQuestion(goal) || goal);
+  return plan?.terms ? withShoppingSession(()=>research(goal,o)) : research(goal,o);
+}
+
+async function research(goal:string,o:ResearchOptions):Promise<{output:string;sources:ResearchSource[]}> {
   const original = stripQuestion(goal) || goal;
   const topic = listingPlan(original) ? original.replace(/’/g,"'").replace(/\bsize\s*:\s*(\d)/ig,'size $1') : original;
   o.progress('Planning searches');

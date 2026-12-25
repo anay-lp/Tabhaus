@@ -428,3 +428,29 @@ test('duplicated accessible airport labels must agree with the visible itinerary
   assert.equal(read('DEN 1:45 PM SEA Nonstop $96 DEN 1:45 PM SEA').price,96);
   assert.equal(read('DEN – SEA 1:45 PM Nonstop $96 DEN – PDX'),undefined);
 });
+
+test('store pages share only per-origin task context and never reuse page content',async t=>{
+  const {chromium}=require('playwright');
+  const {withShoppingSession,withStorePage}=require('../../dist-service/headlessBrowser.js');
+  const {EventEmitter}=require('node:events');
+  let contexts=0,reads=0,closes=0,browsersClosed=0;
+  t.mock.method(chromium,'launch',async()=>({
+    close:async()=>{browsersClosed++},
+    newContext:async()=>{
+      const id=++contexts;
+      return {newPage:async()=>Object.assign(new EventEmitter(),{
+        url:()=> 'about:blank', id, close:async()=>{closes++}
+      })};
+    }
+  }));
+  const signal=new AbortController().signal;
+  const visit=(host)=>withStorePage('https://'+host+'/product/demo',signal,async tab=>{
+    reads++;
+    return tab.page.id;
+  });
+  await withShoppingSession(async()=>{
+    assert.deepEqual(await Promise.all([visit('a.example'),visit('a.example'),visit('b.example')]),[1,1,2]);
+  });
+  assert.equal(await withShoppingSession(()=>visit('a.example')),3);
+  assert.deepEqual([reads,closes,browsersClosed],[4,4,2]);
+});
