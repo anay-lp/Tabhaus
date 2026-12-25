@@ -201,7 +201,13 @@ export async function withStorePage<T>(url:string,signal:AbortSignal,read:(tab:H
     const page=await ctx.newPage();
     try {
       signal.throwIfAborted();
-      return await read(new HeadlessTab(page));
+      const result=await read(new HeadlessTab(page));
+      // Let the storefront finish initializing the locale and shipping session
+      // before the next navigation closes this document.
+      if (!signal.aborted && !page.isClosed()) {
+        await page.waitForLoadState('load',{timeout:3000}).catch(()=>{});
+      }
+      return result;
     } finally {
       await page.close().catch(()=>{});
     }

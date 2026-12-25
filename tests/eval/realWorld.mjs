@@ -1,6 +1,8 @@
 import { wording } from './wording.mjs';
 import { createHash } from 'node:crypto';
-const audit=process.argv.includes('--wording');
+import {shoppingCases} from './shopping.mjs';
+const shopping=process.argv.includes('--shopping');
+const audit=shopping || process.argv.includes('--wording');
 // Real-world tasks on live websites with a real local model, for a person to judge.
 //
 //   AB_MODEL=gemma4:26b-a4b-it-qat node tests/eval/realWorld.mjs            all tasks
@@ -84,7 +86,7 @@ async function start() {
   const ext = path.join(ROOT, 'chrome/extension');
   // Headless (Chromium's new headless mode keeps extensions), so nothing on screen moves or takes focus.
   const ctx = await chromium.launchPersistentContext(profile, {
-    headless: true,
+    headless: !shopping,
     executablePath: BROWSER,
     viewport: { width: 1280, height: 900 },
     ignoreDefaultArgs: ['--disable-extensions'],
@@ -212,7 +214,7 @@ const only = process.argv.slice(2);
 const suite = [...TASKS, ...extended];
 const selected = only.includes('--all') ? suite : only.length ? suite.filter(t => only.includes(t.id)) : TASKS;
 const shard = process.env.AB_SHARD;
-const tasks = audit ? wording : shard === undefined ? selected : selected.filter((_,i) => i % 4 === Number(shard));
+const tasks = shopping ? shoppingCases : audit ? wording : shard === undefined ? selected : selected.filter((_,i) => i % 4 === Number(shard));
 if (!tasks.length) throw new Error('No matching cases');
 const dir = path.join(ROOT, 'tests/eval/results');
 fs.mkdirSync(dir, { recursive: true });
@@ -225,15 +227,39 @@ for (const task of tasks) {
     console.log(`\n=== ${task.id}: ${task.prompt}`);
     const once = async () => {
       const offset=app.out.length;
-      const answer=await run(app,task);
+      // Only count navigations in the visible extension browser. Internal
+      // fetches and separate browser instances cannot satisfy this check.
+      const visits=[];
+      const record=response=>{
+        const request=response.request();
+        if (!response.ok() || !request.isNavigationRequest() || !response.url().startsWith('https://')) return;
+        const frame=request.frame();
+        if (frame.parentFrame()) return;
+        visits.push({page:frame.page(),url:new URL(response.url())});
+      };
+      if (audit) app.ctx.on('response',record);
+      const answer=await run(app,task).finally(()=>app.ctx.off('response',record));
       if (audit) {
         const pages=new Set([...app.out.slice(offset).join('').matchAll(/LIVE_DOC ([a-f0-9]{64})/g)].map(m=>m[1]));
+        const {listingSeeds,listingPlan}=require(path.join(ROOT,'dist-service/researchAgent.js'));
+        const seed=listingPlan(task.prompt)?.terms && listingSeeds(task.prompt)[0];
+        const key=u=>createHash('sha256').update(u.origin+u.pathname+(seed ? u.search : '')).digest('hex');
+        if(seed) {
+          pages.clear();
+          const search=new URL(seed.url);
+          const index=visits.findIndex(v=>v.url.origin===search.origin && v.url.pathname===search.pathname &&
+            [...search.searchParams].every(([k,value])=>v.url.searchParams.get(k)===value));
+          if(index>=0) for(const v of visits.slice(index+1)) {
+            if(v.page===visits[index].page && v.url.origin===search.origin && v.url.pathname!==search.pathname) pages.add(key(v.url));
+          }
+          console.log('Visible store search',task.id,index>=0,'distinct detail paths',pages.size);
+        }
         const links=[...answer.output.matchAll(/\]\((https:\/\/[^)\s]+)/g)].flatMap(m=>{
-          try {const u=new URL(m[1]);return [createHash('sha256').update(u.origin+u.pathname).digest('hex')]} catch {return []}
+          try {const u=new URL(m[1]);return [key(u)]} catch {return []}
         });
         console.log('AUDIT',task.id,answer.status,'documents',pages.size,'linked paths read',new Set(links.filter(h=>pages.has(h))).size,'searches',answer.log.filter(l=>l.startsWith('action: Searching:')).length);
         const verified=answer.status==='completed' && /^\*\*(?:Lowest prices among|One verified listing|Lowest advertised monthly rents)/.test(answer.output) &&
-          links.some(h=>pages.has(h)) && /\$[\d,]+/.test(answer.output);
+          links.length>0 && (seed ? links.every(h=>pages.has(h)) : links.some(h=>pages.has(h))) && /\$[\d,]+/.test(answer.output);
         answer.verified=verified;
         console.log('Evidence check',task.id,verified?'verified listing':'missing verified listing');
         if(task.repeat) console.log('Replay sample:',answer.output.slice(0,350));

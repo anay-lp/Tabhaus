@@ -57,6 +57,12 @@ export class ChromeAgent {
       onPlanUpdate: emit('plan'),
       onDeliverableCreated: emit('deliverable'),
       getActiveWebContents: () => this.tab?.asWebContents() ?? null,
+      showStoreTab: async () => {
+        const tab=this.tab;
+        if (!tab || tab.tabId!==this.ownTab || tab.isDestroyed()) return null;
+        await this.bridge.call('show',tab.tabId);
+        return tab;
+      },
       knownUrls: async () => ((await this.bridge.call('tabs')) as Array<{ url: string }>).map((t) => t.url),
       onOpenUrl: (url) => void this.tab?.loadURL(url).catch(() => {}),
       getImportedCredentials: () => this.logins.credentials().catch(() => []),

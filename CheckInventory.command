@@ -8,6 +8,7 @@ node tests/eval/checkBridge.mjs
 export TABHAUS_BROWSER="$(node -p "require('playwright').chromium.executablePath()")"
 export TABHAUS_INVENTORY_AUDIT=1
 export AB_VERIFY_TARGET=1
+export AB_REPEAT_INVENTORY=1
 work=$(mktemp -d "$PWD/tests/eval/results/check.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 node_modules/.bin/tsc -p tsconfig.main.json --outDir "$work/dist-service"

@@ -439,7 +439,7 @@ test('store pages share only per-origin task context and never reuse page conten
     newContext:async()=>{
       const id=++contexts;
       return {newPage:async()=>Object.assign(new EventEmitter(),{
-        url:()=> 'about:blank', id, close:async()=>{closes++}
+        url:()=> 'about:blank', id, isClosed:()=>false,waitForLoadState:async()=>{}, close:async()=>{closes++}
       })};
     }
   }));
@@ -453,4 +453,32 @@ test('store pages share only per-origin task context and never reuse page conten
   });
   assert.equal(await withShoppingSession(()=>visit('a.example')),3);
   assert.deepEqual([reads,closes,browsersClosed],[4,4,2]);
+});
+
+test('visible shopping follows discovered links in one tab and ranks fresh detail prices',async()=>{
+  const {runResearch,listingSeeds}=require('../../dist-service/researchAgent.js');
+  const q='Cheapest cotton bath towel at Target under $30';
+  const seed=listingSeeds(q)[0].url;
+  const links=['oak','elm','pine'].map(id=>new URL('/p/'+id,seed).href);
+  const visited=[];
+  let url='';
+  const tab={
+    isDestroyed:()=>false,isLoading:()=>false,getURL:()=>url,
+    loadURL:async u=>{visited.push(u);url=u},
+    executeJavaScript:async code=>{
+      if (code==='location.href'||code.startsWith('document.readyState')) return url;
+      const name='Cotton Bath Towel';
+      const i=links.indexOf(url);
+      const base={title:name,text:name.repeat(25),job:'',links:'',cardLinks:[],hrefs:[],items:[]};
+      if(url===seed) return {...base,hrefs:links,items:links.map((url,i)=>({url,name,price:String(i+1)})),
+        blocks:[JSON.stringify({'@type':'Product',name,url:links[0],offers:{price:1,priceCurrency:'USD'}})]};
+      return {...base,blocks:[JSON.stringify({'@type':'Product',name,url,
+        offers:{price:[18,9,4][i],priceCurrency:'USD',availability:i===2?'OutOfStock':'InStock'}})]};
+    }
+  };
+  const result=await runResearch(q,{storeTab:tab,signal:AbortSignal.timeout(10000),progress(){},log(){}});
+  assert.equal(visited[0],seed);
+  assert.deepEqual(new Set(visited.slice(1)),new Set(links));
+  assert.deepEqual(result.sources.map(s=>s.url),[links[1],links[0]]);
+  assert.match(result.output,/for \$9 /);
 });

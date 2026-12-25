@@ -57,6 +57,7 @@ export interface TaskPlan {
 }
 
 export interface OrchestratorCallbacks extends Omit<AgentCallbacks, 'requestApproval'> {
+  showStoreTab?: () => Promise<WebContents|null>;
   onApprovalRequest: (req: ApprovalRequest | null) => void;
   /** Addresses the user has open or has visited, to suggest answers from. */
   knownUrls?: () => Promise<string[]>;
@@ -813,8 +814,13 @@ export class ComputerOrchestrator {
         takeGuidance: () => this.takeGuidance(task.id),
       }));
       else if (task.agentType === 'research') {
-        const r = await runResearch(task.input, { ...codeOptions, maxSources: plan.tasks.filter((t) => t.agentType === 'research').length > 1 ? 3 : 6 });
-        result = { status: 'completed', output: r.output };
+        const visible=!this.background && this.callbacks.showStoreTab && listingPlan(stripQuestion(task.input) || task.input)?.terms;
+        const research=async ():Promise<WorkflowResult>=>{
+          const storeTab=visible ? await this.callbacks.showStoreTab?.() : null;
+          const r=await runResearch(task.input,{...codeOptions,storeTab,maxSources:plan.tasks.filter(t=>t.agentType==='research').length>1?3:6});
+          return {status:'completed',output:r.output};
+        };
+        result=visible ? await this.withTab(task,signal,research) : await research();
       } else if (task.agentType === 'code') result = await runCodeAgent(task.input, codeOptions);
       else if (task.agentType === 'tool') result = await runToolAgent(task.input, codeOptions);
       else if (task.agentType === 'write') result = await this.writeUp(task, deps, env.settings, signal);

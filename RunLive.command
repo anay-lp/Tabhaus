@@ -32,10 +32,19 @@ npm run build
 node --test tests/unit/offers.test.cjs
 failed=0
 node tests/eval/shippingFixture.mjs
-AB_VERIFY_TARGET=1 node tests/eval/inventory.mjs || failed=1
+if [[ ${1:-} == --shopping ]]; then
+  AB_REPEAT_INVENTORY=1 TABHAUS_SHOW_RESEARCH=1 AB_VERIFY_TARGET=1 node tests/eval/inventory.mjs || failed=1
+else
+  AB_VERIFY_TARGET=1 node tests/eval/inventory.mjs || failed=1
+fi
 echo "Checking local model $AB_MODEL"
 ollama run "$AB_MODEL" 'Reply with OK' || exit 1
 export AB_REQUIRE_EVIDENCE=1
+if [[ ${1:-} == --shopping ]]; then
+  node tests/eval/realWorld.mjs --shopping || failed=1
+  echo "Finished. Failure status $failed. Log $log"
+  exit "$failed"
+fi
 node tests/eval/realWorld.mjs flight-bos-mia || failed=1
 node tests/eval/realWorld.mjs product-airpods product-shoes rent car-f150-2023 || failed=1
 node tests/eval/realWorld.mjs --wording || failed=1
