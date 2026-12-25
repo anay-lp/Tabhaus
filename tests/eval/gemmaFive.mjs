@@ -19,14 +19,22 @@ async function infer(body, attempts=5) {
     const at = Math.max(next,Date.now());
     next = at + 6500;
     await sleep(at - Date.now());
-    const r = await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),
-      headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
-      body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt+suffix}]}],
-        generationConfig:{thinkingConfig:{thinkingLevel:'minimal'},temperature:body.temperature ?? 0.1,maxOutputTokens:Math.max(512,body.max_tokens || 1024)}})});
-    const data = await r.json().catch(err=>{
-      if (r.ok) throw err;
-      return {};
-    });
+    let r,data;
+    try {
+      r = await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),
+        headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
+        body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt+suffix}]}],
+          generationConfig:{thinkingConfig:{thinkingLevel:'minimal'},temperature:body.temperature ?? 0.1,maxOutputTokens:Math.max(512,body.max_tokens || 1024)}})});
+      data = await r.json().catch(err=>{
+        if (r.ok) throw err;
+        return {};
+      });
+    } catch (err) {
+      if (attempt+1>=attempts || !(err.name==='TimeoutError' || ['ECONNRESET','ETIMEDOUT','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT'].includes(err.cause?.code))) throw err;
+      console.log('Gemma request',count,'temporary transport failure, retrying');
+      await sleep(Math.min(65000,5000*2**attempt));
+      continue;
+    }
     console.log('Gemma request',count,'HTTP',r.status,data.error?.status || data.candidates?.[0]?.finishReason || '');
     if (r.status===429) {
       const violations=data.error?.details?.flatMap(d=>d.violations || []) || [];
