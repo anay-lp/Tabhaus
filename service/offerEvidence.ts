@@ -93,7 +93,7 @@ export function placeMatches(topic: string, offer: Offer): boolean {
 
 export function fitsOffer(topic: string, price: string | undefined, x: Offer): boolean {
   if (!webAddress(x.url) || !placeMatches(topic, x)) return false;
-  if (x.availability && !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability)) return false;
+  if (x.availability && !/^(InStock|LimitedAvailability)$/i.test(x.availability)) return false;
   if (x.currency && x.currency !== 'USD' && (price?.includes('$') || topic.includes('$'))) return false;
   const value = dollars(x.price);
   if (price && (!Number.isFinite(value) || dollars(price) !== value)) return false;
@@ -139,7 +139,7 @@ export function exactOffers(topic: string, url: string, offers: Offer[], terms?:
   const valid = own.filter(x => {
     if (!(dollars(x.price) > 0) || x.currency !== 'USD' || !fitsOffer(topic, x.price, x)) return false;
     if (kind === 'rent') return !!x.city && !!x.beds && /\brent(?:al)?\b/i.test(topic) && !!x.rental;
-    if (kind !== 'product' || !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability || '')) return false;
+    if (kind !== 'product' || !/^(InStock|LimitedAvailability)$/i.test(x.availability || '')) return false;
     if (terms) return productMatches(terms,x.name);
     if (/\bairpods pro\b/i.test(topic)) {
       if (!/\bairpods pro\b/i.test(x.name) || airpodsAccessory(x.name) || /renewed|refurbished/i.test(x.name)) return false;
@@ -181,4 +181,45 @@ export function bindStoreSizes(page:string, offers:Offer[], scripts:string[]):vo
     if (values?.size===1 && !offer.size) offer.size=[...values][0];
     else if (values && (values.size!==1 || !values.has(offer.size || ''))) offer.size='';
   }
+}
+
+// A search card price is a scheduling hint only. Never put it in the answer.
+export function comparisonQueue(urls:string[], hints:Map<string,number>, perHost=12, maximum=36, uncertain=new Set<string>()) {
+  const groups=new Map<string,string[]>();
+  const rank=(a:string,b:string)=>Number(uncertain.has(a))-Number(uncertain.has(b)) || (hints.get(a)??Infinity)-(hints.get(b)??Infinity) || a.localeCompare(b);
+  for(const url of [...new Set(urls)].sort(rank)) {
+    const host=new URL(url).hostname.replace(/^www\./,'');
+    if(!groups.has(host)) groups.set(host,[]);
+    groups.get(host)!.push(url);
+  }
+  const queue:string[]=[];
+  for(let i=0;i<perHost && queue.length<maximum;i++){
+    const round=[...groups.values()].map(g=>g[i]).filter(Boolean).sort(rank);
+    if(!round.length) break;
+    queue.push(...round.slice(0,maximum-queue.length));
+  }
+  return queue;
+}
+
+export function rankedOffers(offers:Offer[]){
+  const unique=new Map<string,Offer>();
+  const conflicts=new Set<string>();
+  for(const x of offers){
+    if(!(dollars(x.price)>0)) continue;
+    const prev=unique.get(x.url);
+    if(prev && dollars(prev.price)!==dollars(x.price)) conflicts.add(x.url);
+    if(!prev || x.name.localeCompare(prev.name)<0) unique.set(x.url,x);
+  }
+  return [...unique.values()].filter(x=>!conflicts.has(x.url))
+    .sort((a,b)=>dollars(a.price)-dollars(b.price) || a.url.localeCompare(b.url));
+}
+
+export interface StockPanel {
+  name:string; prices:string[]; status:string; condition:string; enabled:boolean;
+}
+export function visibleOffer(url:string,p?:StockPanel):Offer[] {
+  if (!p?.enabled || !p.name || detailKind(url)!=='product' || !/^(?:in stock|available for shipping)$/i.test(p.status.trim())) return [];
+  const amounts=new Set(p.prices.map(v=>/^\$[\d,]+(?:\.\d{2})?$/.test(v.trim()) ? dollars(v) : NaN));
+  if(amounts.size!==1 || !([...amounts][0]>0)) return [];
+  return [{url,name:p.name,availability:'InStock',condition:p.condition,price:String([...amounts][0]),currency:'USD'}];
 }

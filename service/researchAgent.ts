@@ -5,7 +5,7 @@ import { HUMAN_CHECK, scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } fro
 import { safeHttpUrl } from './browserLoop';
 import { withIsolatedPage } from './headlessBrowser';
 
-import { type Offer, airpodsAccessory, bindStoreSizes, exactOffers, detailKind, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
+import { type Offer, type StockPanel, comparisonQueue, rankedOffers, visibleOffer, airpodsAccessory, bindStoreSizes, exactOffers, detailKind, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
 export type ItemLink = Offer;
 
 export interface ResearchSource {
@@ -434,7 +434,7 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
 }
 
 /** Reads one page in a throwaway, windowless browser context that has none of the user's cookies or logins. */
-export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp, flightTopic?:string): Promise<ResearchSource | null> {
+export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp, flightTopic?:string, waitFor?:'listing'|'product'): Promise<ResearchSource | null> {
   if (signal.aborted || !safeHttpUrl(url)) return null;
   return withIsolatedPage(UA, async (tab) => {
     const onAbort = () => void tab.close();
@@ -443,7 +443,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       await Promise.race([tab.loadURL(url), sleep(14_000, signal)]);
       if (tab.isDestroyed()) return null;
       const grab = () =>
-        safeExecute<{ title: string; text: string; links: string; job: string; cardLinks: string[]; hrefs: string[]; items: ItemLink[]; blocks: string[]; options?: string[]; flightView?: FlightView }>(
+        safeExecute<{ title: string; text: string; links: string; job: string; cardLinks: string[]; hrefs: string[]; items: ItemLink[]; blocks: string[]; options?: string[]; panel?: StockPanel; flightView?: FlightView }>(
           tab,
           `(() => {
             const root = (document.querySelector('article, main, [role="main"], #content') || document.body).cloneNode(true);
@@ -563,13 +563,37 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
                 .filter(t=>/\\$[0-9]/.test(t)).slice(0,60);
               flightView={oneWay,departure,rows};
             }
-            return { hrefs, blocks, options, flightView, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
+            // Scope visible evidence to the primary purchase area, excluding recommendation cards.
+            const visibleNode=e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
+            const titles=Array.from(document.querySelectorAll('main h1, [role="main"] h1')).filter(visibleNode);
+            let panel;
+            if (titles.length===1) {
+              const area=titles[0].closest('main,[role="main"]');
+              const texts=selector=>Array.from(area.querySelectorAll(selector)).filter(visibleNode)
+                .filter(e=>!e.closest('aside,li,[data-testid*="recommend" i],[data-test*="carousel" i]'))
+                .map(e=>e.innerText.trim()).filter(Boolean);
+              const prices=texts('[data-test="product-price"],[data-testid="price"],[itemprop="price"],[data-testid="currentPrice"]');
+              const states=texts('[data-test="stockStatus"],[data-testid="availability"],[itemprop="availability"],[data-test="availability"]');
+              const controls=Array.from(area.querySelectorAll('button')).filter(b=>visibleNode(b) && !b.closest('aside,li') && /^add to (cart|bag)$/i.test(b.innerText.trim()));
+              const condition=area.innerText.match(/\\bCondition:\\s*(New|Used|Refurbished)\\b/i)?.[1] || '';
+              const state=states.length ? [...new Set(states)].join(' ') : '';
+              const selectable=area.querySelector('select[name*="size" i],input[name*="size" i],input[name*="color" i]');
+              panel={name:titles[0].innerText.trim().slice(0,200),prices:prices.slice(0,20),status:state,condition,
+                enabled:!selectable && controls.length===1 && !controls[0].matches(':disabled,[aria-disabled=true]')};
+            }
+            return { hrefs, blocks, options, flightView, panel, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
           })()`,
           4000
         );
       let page = await grab();
       // Search pages draw their results a few seconds after loading.
-      for (let i = 0; ready && i < 12 && !signal.aborted && !tab.isDestroyed() && !(page && (page.flightView && flightTopic ? datedFare(flightTopic,page.flightView) : ready.test(page.text))); i++) {
+      const readyForListing=()=>{
+        if (!page) return false;
+        if (waitFor==='listing') return page.hrefs.some(h=>!!detailKind(h));
+        if (waitFor==='product') return !!page.panel?.status || page.blocks.some(b=>b.includes('availability'));
+        return page.flightView && flightTopic ? !!datedFare(flightTopic,page.flightView) : !!ready?.test(page.text);
+      };
+      for (let i = 0; (ready || waitFor) && i < 12 && !signal.aborted && !tab.isDestroyed() && !readyForListing(); i++) {
         await sleep(1000, signal);
         page = (await grab()) ?? page;
       }
@@ -592,6 +616,16 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       const hrefs = page.hrefs || [];
       const offers = offersFromJson(page.blocks ?? [], tab.getURL() || url, hrefs);
       if (page.options?.length) bindStoreSizes(tab.getURL() || url,offers,page.options);
+      const productUrl=tab.getURL() || url;
+      const local=offers.filter(x=>x.url.split('#')[0]===productUrl.split('#')[0]);
+      if (/out of stock|sold out|unavailable/i.test(page.panel?.status || '')) {
+        for(const item of offers) if(item.url.split('?')[0]===productUrl.split('?')[0]) item.availability='OutOfStock';
+      } else {
+        const visible=visibleOffer(productUrl,page.panel)[0];
+        if (visible && !local.length && !offers.length) offers.push(visible);
+        else if (visible && local.length===1 && !local[0].size && !local[0].availability && dollars(local[0].price)===dollars(visible.price))
+          local[0].availability=visible.availability;
+      }
       const facts = offers.slice(0, 10).map(({url: _, ...data}) => JSON.stringify(data)).join('\n');
       return { flightView:page.flightView, detailUrls:hrefs.filter(u=>safeHttpUrl(u) && detailKind(u)), offers, title: page.title || url, url: tab.getURL() || url, text: scrubUntrusted(head + (facts ? facts + '\n' : '') + page.text).text, links: page.links ? scrubUntrusted(page.links).text : undefined, job, listingLinks: (page.cardLinks ?? []).filter((l) => !!safeHttpUrl(l.split(' -> ')[1] ?? '')), items: (page.items ?? []).filter((x) => !!safeHttpUrl(x.url)) };
     } finally {
@@ -1319,6 +1353,7 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   const plan = listingPlan(topic);
   if (!plan || o.signal.aborted) return [];
   const urls = new Set<string>();
+  const hints=new Map<string,number>();
   const unlabeled = new Set<string>();
   const add = (u:string, label:string) => {
     if (detailKind(u)!==plan.kind || !webAddress(u) || pages.some(p=>p.url===u)) return;
@@ -1340,17 +1375,24 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
       return;
     }
     if (plan.terms) {
-      if (candidate({url:u,name:label},'',topic) && productMatches(plan.terms,label+' '+u)) urls.add(u);
+      if (candidate({url:u,name:label},'',topic)) {
+        if(productMatches(plan.terms,label+' '+u)) urls.add(u);
+        else if(!label && !urls.has(u)) unlabeled.add(u);
+      }
       return;
     }
-    if (!label) { unlabeled.add(u); return; }
+    if (!label) { if(!urls.has(u)) unlabeled.add(u); return; }
     if (plan.kind==='product' && !(/airpods/i.test(topic) ? /airpods.+pro/i : /running|sneaker/i).test(label+' '+u)) return;
     if (plan.kind==='product' && /airpods/i.test(topic) && /bundle|accessory.kit|replacement|case.for|refurbished/i.test(label+' '+u)) return;
     urls.add(u);
   };
   for (const p of pages) {
     for (const l of linksFor(topic,p.listingLinks)) add(l.split(' -> ')[1] || '',l);
-    for (const x of [...(p.offers||[]),...(p.items||[])]) add(x.url,x.name);
+    for (const x of [...(p.offers||[]),...(p.items||[])]) {
+      add(x.url,x.name);
+      const price=dollars(x.price);
+      if(price>0) for(const key of [x.url,x.url.split('?')[0]]) hints.set(key,Math.min(price,hints.get(key)??Infinity));
+    }
   }
   for (const h of hits) add(h.url,h.title);
   for (const p of pages) for (const u of p.detailUrls || []) add(u,'');
@@ -1375,24 +1417,22 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   pages.forEach(evaluate);
   const opened = new Set<string>();
   const scan = async () => {
-    // Round-robin by host so a blocked store cannot consume the entire batch.
     const available=[...urls].filter(u=>!opened.has(u));
-    const batch = listingBatch(available);
-    // A base item can link to many colors. Sample more than one size chart per store.
-    const extra=available.filter(u=>!batch.includes(u) && new URL(u).hostname==='www.reebok.com').slice(0,3);
-    batch.push(...extra);
+    const batch=comparisonQueue(available,hints,12,36-opened.size,unlabeled);
     await pool(batch,3,async u=>{
       if (o.signal.aborted) return;
       opened.add(u);
-      const page = await publicListing(u,o.signal,o.log).catch(()=>null) ?? await readPageIsolated(u,o.signal,/\$\s?\d/).catch(()=>null);
+      const page = await publicListing(u,o.signal,o.log).catch(()=>null) ?? await readPageIsolated(u,o.signal,/\$\s?\d/,undefined,plan.kind==='product'?'product':undefined).catch(()=>null);
       if (page) {
         evaluate(page);
+        if (plan.terms) o.log('action','Inventory evidence: '+new URL(page.url).hostname+' offers='+(page.offers?.length || 0)+', matching name='+productMatches(plan.terms,page.title)+', stock='+(page.offers?.some(x=>x.availability==='InStock') || false));
+
         if (new URL(u).hostname==='www.reebok.com') o.log('action','Size evidence: variants='+(page.offers?.length || 0)+', sizes='+(page.offers?.filter(x=>x.size).length || 0));
       }
     });
   };
   await scan();
-  if (!checked.length && !o.signal.aborted) {
+  if (opened.size<36 && !o.signal.aborted) {
     const results = await pool(plan.sites,2,site=>webSearch(plan.query+' price listing site:'+site,o.signal).catch(()=>[]));
     const remaining = [...urls];
     urls.clear();
@@ -1402,18 +1442,21 @@ async function discoverOffers(topic:string, pages:ResearchSource[], hits:SearchH
   }
   if (o.signal.aborted) throw Error('Aborted');
   o.log('action','Detail pages opened: '+opened.size+', matching offers: '+checked.length);
-  return [...new Map(checked.map(x=>[x.url,x])).values()].sort((a,b)=>dollars(a.price)-dollars(b.price));
+  const ranked=rankedOffers(checked);
+  o.log('action','Comparison: '+ranked.length+' verified, '+(urls.size-opened.size)+' candidate pages not checked');
+  return ranked;
 }
 
 export function offerAnswer(topic:string, offers:Offer[]) {
+  offers=rankedOffers(offers);
   const rows = offers.slice(0,3).map(x=>{
     const name = x.name.replace(/[\r\n[\]<>*]/g,' ').trim();
     const url = x.url.replace(/\(/g,'%28').replace(/\)/g,'%29');
-    const details = [x.beds && x.beds+' bedrooms', x.city, x.state, x.size && 'size '+x.size, x.availability && 'in stock', x.estimatedMonthly && 'estimated monthly total $'+x.estimatedMonthly].filter(Boolean).join(', ');
+    const details = [x.beds && x.beds+' bedrooms', x.city, x.state, x.size && 'size '+x.size, x.availability && (x.availability==='LimitedAvailability'?'limited availability':'in stock'), x.estimatedMonthly && 'estimated monthly total $'+x.estimatedMonthly].filter(Boolean).join(', ');
     return '- ['+name+']('+url+') at '+new URL(url).hostname+' for $'+dollars(x.price).toLocaleString('en-US')+(x.rental?'/month':'')+(details?' ('+details+')':'');
   });
   if (offers.some(x=>x.rental)) return '**Lowest advertised monthly rents I found**\n\n'+rows.join('\n')+'\n\nFees and utilities may increase the total. Confirm availability with the landlord.';
-  return '**Lowest prices I could verify**\n\n'+rows.join('\n');
+  return '**'+(offers.length===1?'One verified listing':'Lowest prices among '+offers.length+' verified listings')+'**\n\n'+rows.join('\n');
 }
 
 export async function runResearch(goal: string, o: ResearchOptions): Promise<{ output: string; sources: ResearchSource[] }> {
@@ -1450,7 +1493,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     : [...new Set([topic.slice(0, 120), ...queries])].slice(0, 4);
 
   const plan = listing;
-  if (plan) queries = [plan.query, ...plan.sites.map(site=>'site:'+site+' '+plan.query), ...queries.slice(1)].slice(0,5);
+  if (plan) queries = [plan.query, ...plan.sites.map(site=>'site:'+site+' '+plan.query)].slice(0,6);
   o.progress(`Searching ${queries.length} queries in parallel`);
   o.log('action','Searching: '+queries.join(', '));
   const results = await pool([...new Set(queries)], 4, async q => {
@@ -1484,7 +1527,8 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   });
   // Live listings for the exact request go first: they are the only pages that can answer it for that date.
   // Search pages are only discovery inputs. They never attest to a price.
-  for (const seed of listingSeeds(topic).reverse()) {
+  const seeds=listingSeeds(topic);
+  for (const seed of [...seeds].reverse()) {
     if (!picked.some(h=>h.url===seed.url)) picked.unshift(seed);
   }
   const direct = directSources(topic);
@@ -1506,7 +1550,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const flightTopic=live && hit.title==='Google Flights search' && airportPair(topic) ? topic : undefined;
     // Nearby airports and suggestions can render before the requested itinerary.
     const usable=flightTopic && !datedFare(flightTopic,markup?.flightView) ? null : markup;
-    let page = usable ?? await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined,flightTopic).catch(() => null);
+    let page = usable ?? await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined,flightTopic,seeds.some(seed=>seed.url===hit.url)?'listing':undefined).catch(() => null);
     // "Just a moment..." and other human checks are not the site's content.
     if (page && isBlockedPage(page)) {
       o.log('warn', `${new URL(hit.url).hostname} showed a human check, so it was skipped`);

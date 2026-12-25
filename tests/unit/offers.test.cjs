@@ -354,3 +354,27 @@ test('budget boundaries, accessories and separate actions survive normalization'
   for(const q of ['cheapest running shoes size 8 and socks','cheapest 2020 Honda Civic and order it','cheapest 2020 Honda Civic in Texas','cheapest running shoes size 9 or 10'])
     assert.equal(listingPlan(q),null,q);
 });
+
+test('comparison includes late bargains and is independent of discovery and completion order',()=>{
+  const {comparisonQueue,rankedOffers}=require('../../dist-service/offerEvidence.js');
+  const urls=Array.from({length:20},(_,i)=>'https://shop.example/product/'+i);
+  const hints=new Map([[urls[18],3],[urls[19],5]]);
+  const plan=comparisonQueue(urls,hints);
+  assert.equal(plan.length,12);
+  assert.equal(plan[0],urls[18]);
+  assert.deepEqual(comparisonQueue([...urls].reverse(),hints),plan);
+  const offers=plan.map((url,i)=>({name:'Desk',url,price:String(120-i)}));
+  assert.equal(rankedOffers(offers)[0].price,'109');
+  assert.deepEqual(rankedOffers([...offers].reverse()),rankedOffers(offers));
+  const conflict={...offers[11],price:'22'};
+  assert.equal(rankedOffers([...offers,conflict])[0].price,'110');
+});
+test('visible inventory requires a unique price, explicit stock and an enabled control',()=>{
+  const {visibleOffer,exactOffers}=require('../../dist-service/offerEvidence.js');
+  const url='https://store.example/product/87952';
+  const p={name:'Desk Lamp',prices:['$14.99'],condition:'New',enabled:true,status:'In stock'};
+  const check=x=>exactOffers('new desk lamp under $20',url,visibleOffer(url,{...p,...x}),['desk','lamp']);
+  assert.equal(check({})[0].price,'14.99');
+  for(const extra of [{enabled:false},{status:'OnlineOnly'},{status:'Sold out'},{prices:['$10','$15']},{condition:'Used'},{prices:['$21']}])
+    assert.deepEqual(check(extra),[]);
+});
