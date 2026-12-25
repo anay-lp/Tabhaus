@@ -253,3 +253,9 @@ for (const task of tasks) {
 console.log(`\nResults: ${file}`);
 practice.close();
 if (results.some(r => ['crash', 'timeout', 'error'].includes(r.status))) process.exitCode = 1;
+
+// The five-case diagnostic must fail when a browser task completed without the requested evidence.
+if (process.env.AB_REQUIRE_EVIDENCE==='1' && (results.length!==tasks.length || results.some(r=>r.assessment?.flags?.length!==0))) {
+  console.error('One or more live tasks are missing required evidence. See the per-case flags.');
+  process.exitCode=1;
+}

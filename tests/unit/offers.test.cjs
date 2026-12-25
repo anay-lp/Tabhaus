@@ -314,3 +314,10 @@ test('alternate flight searches keep the date and reject off-route fares or non-
   assert.equal(datedFare(q,view([row.replace('MIA','FLL'),row+' CAD'])),undefined);
   assert.deepEqual(alternateFlightPages(q.replace('one-way','round trip')),[]);
 });
+
+test('public flight query preserves origin, destination, date and extra restrictions',()=>{
+  const {flightLookupUrl}=require('../../dist-service/researchAgent.js');
+  const q='find the cheapest one-way flight from Boston to Miami on February 14, 2027';
+  assert.equal(new URL(flightLookupUrl(q,'original')).searchParams.get('q'),'One way flights from Boston to Miami on February 14 2027');
+  assert.equal(flightLookupUrl(q+' after noon','original'),'original');
+});

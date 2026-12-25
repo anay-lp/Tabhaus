@@ -404,7 +404,7 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
   if (!title || isBlockedPage({title,text:''})) return null;
   if (flights) {
     const flightView=flightMarkup(html);
-    log?.('action','Page evidence: flight rows='+flightView.rows.length+', departure='+!!flightView.departure+', one way='+flightView.oneWay);
+    log?.('action','Page evidence: '+(html.includes('Change ticket type.')?'trip selector':'no trip selector')+', flight rows='+flightView.rows.length+', departure='+!!flightView.departure+', one way='+flightView.oneWay);
     if (!flightView.rows.length || !flightView.oneWay || !flightView.departure) return null;
     return {url,title,flightView,text:scrubUntrusted(flightView.rows.join('\n').slice(0,12000)).text};
   }
@@ -870,6 +870,14 @@ function airportPair(topic:string) {
   const from=code(route[1]),to=code(route[2]);
   if (!from || !to || from===to) return null;
   return {from,to,days};
+}
+
+export function flightLookupUrl(topic:string,original:string) {
+  const pair=airportPair(topic);
+  const parts=/^(?:find (?:me )?)?(?:the )?(?:cheapest |lowest price )?one[ -]way flights? (from [a-z ]+ to [a-z ]+ on [a-z]+ \d{1,2},? \d{4})[?.!]?$/i.exec(topic.trim());
+  if (!pair || !parts) return original;
+  const query='One way flights '+parts[1].replace(',','');
+  return 'https://www.google.com/travel/flights?q='+encodeURIComponent(query)+'&hl=en&curr=USD';
 }
 
 export function alternateFlightPages(topic:string) {
@@ -1472,7 +1480,9 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
   const pages = await pool(picked.slice(0, max + 2), 4, async (hit) => {
     const live = direct.includes(hit);
     const useMarkup=(live && hit.title==='Google Flights search' && airportPair(topic)) || plan?.kind==='car';
-    const markup=useMarkup ? await publicListing(hit.url,o.signal,o.log).catch(()=>null) : null;
+    // Use a travel-specific query for public markup while keeping the original search link.
+    const lookup=hit.title==='Google Flights search' && airportPair(topic) ? flightLookupUrl(topic,hit.url) : hit.url;
+    const markup=useMarkup ? await publicListing(lookup,o.signal,o.log).catch(()=>null) : null;
     let page = markup ?? await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
     // "Just a moment..." and other human checks are not the site's content.
     if (page && isBlockedPage(page)) {
