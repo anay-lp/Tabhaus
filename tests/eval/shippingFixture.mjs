@@ -14,7 +14,7 @@ try {
       <div>Free shipping for orders over $50</div>
       <button>Add to cart</button></section>
       <script type="application/ld+json">{"@type":"Product","url":"/products/another","name":"Other bag","offers":{"price":"9.99","priceCurrency":"USD","availability":"InStock"}}</script>
-      <aside>Other bags $9.99</aside><p>More information about this product and the return policy.</p></main>`}));
+      <section>Other bags $9.99<button>Add to cart</button></section><p>More information about this product and the return policy.</p></main>`}));
     await load.call(this,address);
   };
   const page=await readPageIsolated(url,AbortSignal.timeout(20000),undefined,undefined,'product');

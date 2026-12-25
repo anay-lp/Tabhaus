@@ -9,6 +9,7 @@ const key = process.env.GEMINI_API_KEY?.trim();
 delete process.env.GEMINI_API_KEY;
 if (wordingRun || process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')).head_commit?.message?.startsWith('[inventory]')) {
   await import('./shippingFixture.mjs');
+  if (!wordingRun) process.env.AB_VERIFY_TARGET='1';
   await import('./inventory.mjs');
   if (!wordingRun) process.exit(0);
 }

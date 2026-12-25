@@ -14,4 +14,6 @@ node_modules/.bin/tsc -p tsconfig.main.json --outDir "$work/dist-service"
 mkdir -p "$work/tests/eval"
 cp tests/eval/{inventory,shippingFixture}.mjs "$work/tests/eval/"
 node "$work/tests/eval/shippingFixture.mjs"
+export TABHAUS_SHOW_RESEARCH=1
+echo "Checking live products in a temporary visible browser. Windows close automatically."
 node "$work/tests/eval/inventory.mjs"

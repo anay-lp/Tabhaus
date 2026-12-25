@@ -164,7 +164,8 @@ let isolatedUsers = 0;
 let isolatedIdle: NodeJS.Timeout | null = null;
 
 async function isolatedBrowser(): Promise<Browser> {
-  isolated ??= firstThatStarts((o) => chromium.launch({ ...o, headless: true, args: ARGS })).then(
+  const visible=process.env.TABHAUS_SHOW_RESEARCH==='1';
+  isolated ??= firstThatStarts((o) => chromium.launch({ ...o, headless: !visible, args: visible ? [] : ARGS })).then(
     (b) => {
       b.on('disconnected', () => (isolated = null));
       return b;

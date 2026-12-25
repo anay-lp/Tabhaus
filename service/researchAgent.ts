@@ -619,9 +619,10 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
                 .map(e=>e.innerText.trim()).filter(Boolean);
               const prices=texts('[data-test="product-price"],[data-testid="price"],[itemprop="price"],[data-testid="currentPrice"]');
               const states=texts('[data-test="stockStatus"],[data-testid="availability"],[itemprop="availability"],[data-test="availability"]');
-              const controls=Array.from(area.querySelectorAll('button')).filter(b=>visibleNode(b) && !b.closest('aside,li') && /^add to (cart|bag)$/i.test(b.innerText.trim()));
+              const buttons=Array.from(area.querySelectorAll('button')).filter(b=>visibleNode(b) && !b.closest('aside,li') && /^add to (cart|bag)$/i.test(b.innerText.trim()));
               let scope=titles[0].parentElement;
-              while(scope && scope!==area && controls.length && !scope.contains(controls[0])) scope=scope.parentElement;
+              while(scope && scope!==area && !buttons.some(b=>scope.contains(b))) scope=scope.parentElement;
+              const controls=buttons.filter(b=>scope?.contains(b));
               const scoped=scope && scope!==area && controls.length===1 && scope.innerText.length<4000 &&
                 !scope.querySelector('article,[data-testid*="recommend" i],[data-test*="carousel" i]');
               const methods=scoped ? Array.from(scope.querySelectorAll('button')).filter(b=>visibleNode(b) &&
@@ -700,7 +701,12 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       }
       if (process.env.TABHAUS_INVENTORY_AUDIT==='1' && waitFor==='product') {
         const panel=page?.panel;
-        console.log('Purchase panel',JSON.stringify({title:!!panel,prices:panel?.prices.length,amounts:panel?.amounts?.length,
+        const signals=await tab.page.evaluate(()=>{
+          const root=document.querySelector('main,[role="main"]');
+          const text=(root as HTMLElement)?.innerText || '';
+          return {money:/\$\d/.test(text),cart:/add to (cart|bag)/i.test(text),arrivals:/arrives by/i.test(text),loading:!!root?.querySelector('[aria-label*="loading" i]')};
+        }).catch(()=>({}));
+        console.log('Purchase panel',JSON.stringify({...signals,title:!!panel,prices:panel?.prices.length,amounts:panel?.amounts?.length,
           shipping:!!panel?.shipping,enabled:panel?.enabled,blocked:panel?.blocked,stockLabel:!!panel?.status,structured:page?.blocks.length}));
       }
       if (!page || (page.text.length < 120 && !page.blocks.some(b=>b.includes('availability')) && !page.panel?.status && !page.hrefs.some(h=>!!detailKind(h)))) return null;

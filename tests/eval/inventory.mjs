@@ -14,9 +14,10 @@ const urls=[
 let targetVerified=0;
 try {
   for (const [index,url] of urls.entries()) {
+    if (process.env.TABHAUS_SHOW_RESEARCH && !detailKind(url)) continue;
     const page=await readPageIsolated(url,AbortSignal.timeout(50000),undefined,undefined,detailKind(url)?'product':'listing');
     const offers=page?.offers || [];
-    if (process.env.AB_VERIFY_TARGET && page && [1,2].includes(index)) {
+    if (page && [1,2].includes(index)) {
       const matched=exactOffers('adult bicycle helmet',page.url,offers,['adult','bicycle','helmet']);
       if (matched.length && new URL(page.url).origin===new URL(url).origin) {
         targetVerified++;
