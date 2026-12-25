@@ -408,3 +408,15 @@ test('unlisted retailer domains constrain both wording and advertised price',()=
   assert.equal(read(url,'80'),'');
   assert.equal(read('https://gearhut.shop.example/product/dune','1'),'');
 });
+
+test('dated shipping requires a single price and an enabled purchase for this product',()=>{
+  const {shippingOffer,exactOffers}=require('../../dist-service/offerEvidence.js');
+  const u='https://goods.example/p/satchel';
+  const panel={name:'Canvas Satchel',enabled:true,prices:[],amounts:['$24.70'],shipping:'Shipping Arrives by Fri, Jan 8',status:'',condition:''};
+  const read=change=>shippingOffer(u,{...panel,...change});
+  assert.equal(read({})[0].price,'24.7');
+  assert.equal(exactOffers('cheapest canvas satchel',u,read({}),['canvas','satchel']).length,1);
+  assert.equal(exactOffers('new canvas satchel',u,read({}),['canvas','satchel']).length,0);
+  for(const p of [{blocked:true},{enabled:false},{shipping:'Pickup Ready tomorrow'},{shipping:'Shipping Check availability'},{amounts:['$3','$8']},{status:'Sold out'},{prices:['$21.50']}])
+    assert.deepEqual(read(p),[]);
+});

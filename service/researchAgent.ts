@@ -5,7 +5,7 @@ import { HUMAN_CHECK, scrubUntrusted, sleep, UNTRUSTED_NOTE, type LogLevel } fro
 import { safeHttpUrl } from './browserLoop';
 import { withIsolatedPage } from './headlessBrowser';
 
-import { type Offer, type StockPanel, listingEvidence, comparisonQueue, rankedOffers, visibleOffer, airpodsAccessory, bindStoreSizes, exactOffers, detailKind, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
+import { type Offer, type StockPanel, shippingOffer, listingEvidence, comparisonQueue, rankedOffers, visibleOffer, airpodsAccessory, bindStoreSizes, exactOffers, detailKind, offersFromJson, fitsOffer, webAddress, dollars, placeMatches } from './offerEvidence';
 export type ItemLink = Offer;
 
 export interface ResearchSource {
@@ -619,6 +619,16 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               const prices=texts('[data-test="product-price"],[data-testid="price"],[itemprop="price"],[data-testid="currentPrice"]');
               const states=texts('[data-test="stockStatus"],[data-testid="availability"],[itemprop="availability"],[data-test="availability"]');
               const controls=Array.from(area.querySelectorAll('button')).filter(b=>visibleNode(b) && !b.closest('aside,li') && /^add to (cart|bag)$/i.test(b.innerText.trim()));
+              let scope=titles[0].parentElement;
+              while(scope && scope!==area && controls.length && !scope.contains(controls[0])) scope=scope.parentElement;
+              const scoped=scope && scope!==area && controls.length===1 && scope.innerText.length<4000 &&
+                !scope.querySelector('article,[data-testid*="recommend" i],[data-test*="carousel" i]');
+              const methods=scoped ? Array.from(scope.querySelectorAll('button')).filter(b=>visibleNode(b) &&
+                !b.matches(':disabled,[aria-disabled=true]') && /^shipping\\b/i.test(b.innerText.trim()) &&
+                (b.matches('[aria-pressed=true],[aria-selected=true]') || /, selected$/i.test(b.getAttribute('aria-label') || ''))) : [];
+              const shipping=methods.length===1 ? methods[0].innerText.trim().replace(/\\s+/g,' ') : '';
+              const summary=scoped ? scope.innerText.split(/add to (?:cart|bag)/i)[0] : '';
+              const amounts=summary.split('\\n').map(t=>t.trim()).filter(t=>/^\\$/.test(t));
               const condition=area.innerText.match(/\\bCondition:\\s*(New|Used|Refurbished)\\b/i)?.[1] || '';
               for(const region of area.querySelectorAll('[data-test*="product-detail-fulfillment"],[data-testid="fulfillment"]')) {
                 if (!visibleNode(region)) continue;
@@ -627,8 +637,8 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
               }
               const state=states.length ? [...new Set(states)].join(' ') : '';
               const selectable=area.querySelector('select[name*="size" i],input[name*="size" i],input[name*="color" i]');
-              panel={name:titles[0].innerText.trim().slice(0,200),prices:prices.slice(0,20),status:state,condition,
-                blocked:!!selectable || controls.some(c=>c.matches(':disabled,[aria-disabled=true]')),
+              panel={shipping,amounts,name:titles[0].innerText.trim().slice(0,200),prices:prices.slice(0,20),status:state,condition,
+                blocked:!!selectable || /pre[- ]?order|back[- ]?order|sold out|out of stock|per month|select (a )?(size|color)/i.test(summary) || controls.some(c=>c.matches(':disabled,[aria-disabled=true]')),
                 enabled:!selectable && controls.length===1 && !controls[0].matches(':disabled,[aria-disabled=true]')};
             }
             return { hrefs, blocks, options, flightView, panel, title: document.title, text: lines.join('\\n').slice(0, 12000), links, job, cardLinks, items };
@@ -636,16 +646,27 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
           4000
         );
       let page = await grab();
+      let checkedShipping=false;
       // Search pages draw their results a few seconds after loading.
       const readyForListing=()=>{
         if (!page) return false;
         if (waitFor==='listing') return page.hrefs.filter(h=>!!detailKind(h)).length>=3 &&
           (!page.hrefs.some(h=>detailKind(h)==='product') || offersFromJson(page.blocks,tab.getURL() || url).some(o=>dollars(o.price)>0));
-        if (waitFor==='product') return !!visibleOffer(tab.getURL() || url,page.panel).length ||
+        if (waitFor==='product') return !!shippingOffer(tab.getURL() || url,page.panel).length || !!visibleOffer(tab.getURL() || url,page.panel).length ||
           offersFromJson(page.blocks,tab.getURL() || url).some(o=>o.url.split('?')[0]===(tab.getURL() || url).split('?')[0] && o.availability && o.currency==='USD' && dollars(o.price)>0);
         return page.flightView && flightTopic ? !!datedFare(flightTopic,page.flightView) : !!ready?.test(page.text);
       };
       for (let i = 0; (ready || waitFor) && i < 12 && !signal.aborted && !tab.isDestroyed() && !readyForListing(); i++) {
+        // In an isolated context only, inspect the shipping tab when the
+        // default pickup store has different stock. Never submit a form.
+        if (waitFor==='product' && !checkedShipping && page?.panel && !page.panel.shipping) {
+          const method=tab.page.getByRole('button',{name:/^Shipping (?:Arrives|Get it|Ships) (?:by |on )?(?:today|tomorrow|[a-z]+,? [a-z]+ \d{1,2}),?\s*$/i});
+          if (await method.count()===1 && await method.evaluate(b=>b.tagName==='BUTTON' && !b.closest('form,aside,li,article') &&
+            !!b.closest('main,[role="main"]') && !b.matches(':disabled,[aria-disabled=true]') && /^Shipping\s/i.test((b as HTMLElement).innerText)).catch(()=>false)) {
+            checkedShipping=true;
+            await method.click({timeout:1500}).catch(()=>{});
+          }
+        }
         await sleep(1000, signal);
         page = (await grab()) ?? page;
       }
@@ -673,7 +694,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
       if (/out of stock|sold out|unavailable/i.test(page.panel?.status || '')) {
         for(const item of offers) if(item.url.split('?')[0]===productUrl.split('?')[0]) item.availability='OutOfStock';
       } else {
-        const visible=visibleOffer(productUrl,page.panel)[0];
+        const visible=shippingOffer(productUrl,page.panel)[0] ?? visibleOffer(productUrl,page.panel)[0];
         if (visible && !local.length && !offers.length) offers.push(visible);
         else if (visible && local.length===1 && !local[0].size && !local[0].availability && dollars(local[0].price)===dollars(visible.price))
           local[0].availability=visible.availability;
@@ -1358,6 +1379,7 @@ export function postedPrice(topic:string,p:ResearchSource):string {
   if (!matches.length || matches.some(x=>x.currency!=='USD' || !(dollars(x.price)>0) ||
     (x.availability && !/^(InStock|LimitedAvailability|OnlineOnly)$/i.test(x.availability)))) return '';
   const prices=new Set(matches.map(x=>dollars(x.price)));
+  if (prices.size===1 && matches.every(x=>x.shipping)) return ' • $'+[...prices][0].toFixed(2)+' available for shipping';
   return prices.size===1 ? ' • listed at $'+[...prices][0].toLocaleString('en-US') : '';
 }
 
@@ -1519,7 +1541,7 @@ export function offerAnswer(topic:string, offers:Offer[]) {
   const rows = offers.slice(0,3).map(x=>{
     const name = x.name.replace(/[\r\n[\]<>*]/g,' ').trim();
     const url = x.url.replace(/\(/g,'%28').replace(/\)/g,'%29');
-    const details = [x.beds && x.beds+' bedrooms', x.city, x.state, x.size && 'size '+x.size, x.availability && (x.availability==='LimitedAvailability'?'limited availability':'in stock'), x.estimatedMonthly && 'estimated monthly total $'+x.estimatedMonthly].filter(Boolean).join(', ');
+    const details = [x.beds && x.beds+' bedrooms', x.city, x.state, x.size && 'size '+x.size, x.shipping?'available for shipping':x.availability && (x.availability==='LimitedAvailability'?'limited availability':'in stock'), x.estimatedMonthly && 'estimated monthly total $'+x.estimatedMonthly].filter(Boolean).join(', ');
     return '- ['+name+']('+url+') at '+new URL(url).hostname+' for $'+dollars(x.price).toLocaleString('en-US')+(x.rental?'/month':'')+(details?' ('+details+')':'');
   });
   if (offers.some(x=>x.rental)) return '**Lowest advertised monthly rents I found**\n\n'+rows.join('\n')+'\n\nFees and utilities may increase the total. Confirm availability with the landlord.';
@@ -1755,10 +1777,12 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     if (seed) return {output:'I couldn’t verify an individual listing or monthly rent. [Search '+plan.query+' on Apartments.com]('+seed.url+').',sources:[]};
   }
   if (!matches.length && leads.size) {
-    const sources=[...leads.values()].sort((a,b)=>Number(!!postedPrice(topic,b))-Number(!!postedPrice(topic,a))).slice(0,3);
+    const advertised=(p:ResearchSource)=>postedPrice(topic,p) ? Math.min(...(p.offers||[]).filter(o=>o.url===p.url && dollars(o.price)>0).map(o=>dollars(o.price))) : Infinity;
+    const sources=[...leads.values()].sort((a,b)=>advertised(a)-advertised(b) || Number(!!postedPrice(topic,b))-Number(!!postedPrice(topic,a)) || a.url.localeCompare(b.url)).slice(0,3);
     const rows=sources.map(p=>'- ['+p.title.replace(/[\r\n[\]<>*\\]/g,' ').slice(0,160)+']('+p.url.replace(/\(/g,'%28').replace(/\)/g,'%29')+')'+postedPrice(topic,p));
     const size=/\bsize\s+(\d+(?:\.\d+)?)/i.exec(topic)?.[1];
-    const warning=size ? 'Stock and final pricing for size '+size+' could not be verified.' : 'Availability and all requested details could not be verified.';
+    const warning=sources.some(p=>postedPrice(topic,p).includes('available for shipping')) && /\bnew\b/i.test(topic)
+      ? 'Shipping and price are shown where confirmed. I couldn’t confirm new condition for those items.' : size ? 'Stock and final pricing for size '+size+' could not be verified.' : 'Availability and all requested details could not be verified.';
     return {output:'**Unverified options**\n\n'+warning+' Any prices shown are advertised prices only.\n\n'+rows.join('\n'),sources};
   }
   if (plan && matches.length) {

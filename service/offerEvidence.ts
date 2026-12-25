@@ -5,6 +5,7 @@ export interface Offer {
   price?: string;
   size?: string;
   availability?: string;
+  shipping?: boolean;
   condition?: string;
   currency?: string;
   sku?: string;
@@ -215,7 +216,7 @@ export function rankedOffers(offers:Offer[]){
 }
 
 export interface StockPanel {
-  name:string; prices:string[]; status:string; condition:string; enabled:boolean; blocked?:boolean;
+  name:string; prices:string[]; status:string; condition:string; enabled:boolean; blocked?:boolean; shipping?:string; amounts?:string[];
 }
 export function visibleOffer(url:string,p?:StockPanel):Offer[] {
   if (!p?.enabled || !p.name || detailKind(url)!=='product' || !/^(?:in stock|available for shipping)$/i.test(p.status.trim())) return [];
@@ -235,4 +236,13 @@ export function listingEvidence(url:string,title:string,terms:string[],pages:{ur
     !(dollars(o.price)>0) || dollars(o.price)!==dollars(rows[0].price) || o.availability!==rows[0].availability ||
     o.condition!==rows[0].condition || o.size!==rows[0].size || o.sku!==rows[0].sku || o.name!==rows[0].name)) return [];
   return [rows[0]];
+}
+
+// A dated, selected shipping method is evidence for shipping only. Pickup
+// and delivery controls can have different availability for the same SKU.
+export function shippingOffer(url:string,p?:StockPanel):Offer[] {
+  if (!p?.shipping || !p.enabled || p.blocked || (p.status && !/^(in stock|available for shipping)$/i.test(p.status))) return [];
+  if (!/^shipping\s+(?:arrives?|get it|delivers?|ships?)\s+(?:by\s+|on\s+)?(?:today|tomorrow|(?:[a-z]{3,9},?\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2})(?:,? selected)?$/i.test(p.shipping)) return [];
+  const prices=[...p.prices,...(p.amounts || [])];
+  return visibleOffer(url,{...p,prices,status:'available for shipping'}).map(o=>({...o,shipping:true}));
 }
