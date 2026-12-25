@@ -433,7 +433,7 @@ async function publicListing(url:string,signal:AbortSignal,log?:ResearchOptions[
 }
 
 /** Reads one page in a throwaway, windowless browser context that has none of the user's cookies or logins. */
-export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp): Promise<ResearchSource | null> {
+export async function readPageIsolated(url: string, signal: AbortSignal, ready?: RegExp, flightTopic?:string): Promise<ResearchSource | null> {
   if (signal.aborted || !safeHttpUrl(url)) return null;
   return withIsolatedPage(UA, async (tab) => {
     const onAbort = () => void tab.close();
@@ -568,7 +568,7 @@ export async function readPageIsolated(url: string, signal: AbortSignal, ready?:
         );
       let page = await grab();
       // Search pages draw their results a few seconds after loading.
-      for (let i = 0; ready && i < 12 && !signal.aborted && !tab.isDestroyed() && !(page && (page.flightView ? page.flightView.rows.length : ready.test(page.text))); i++) {
+      for (let i = 0; ready && i < 12 && !signal.aborted && !tab.isDestroyed() && !(page && (page.flightView && flightTopic ? datedFare(flightTopic,page.flightView) : ready.test(page.text))); i++) {
         await sleep(1000, signal);
         page = (await grab()) ?? page;
       }
@@ -1483,7 +1483,10 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     // Use a travel-specific query for public markup while keeping the original search link.
     const lookup=hit.title==='Google Flights search' && airportPair(topic) ? flightLookupUrl(topic,hit.url) : hit.url;
     const markup=useMarkup ? await publicListing(lookup,o.signal,o.log).catch(()=>null) : null;
-    let page = markup ?? await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined).catch(() => null);
+    const flightTopic=live && hit.title==='Google Flights search' && airportPair(topic) ? topic : undefined;
+    // Nearby airports and suggestions can render before the requested itinerary.
+    const usable=flightTopic && !datedFare(flightTopic,markup?.flightView) ? null : markup;
+    let page = usable ?? await readPageIsolated(hit.url, o.signal, live ? /\$\s?\d/ : undefined,flightTopic).catch(() => null);
     // "Just a moment..." and other human checks are not the site's content.
     if (page && isBlockedPage(page)) {
       o.log('warn', `${new URL(hit.url).hostname} showed a human check, so it was skipped`);
@@ -1507,7 +1510,7 @@ export async function runResearch(goal: string, o: ResearchOptions): Promise<{ o
     const fare=datedFare(topic,liveFlight?.flightView);
     if (liveFlight && fare) return {output:'Lowest one-way fare I found for '+fare.from+' to '+fare.to+' on '+fare.date+' is $'+fare.price+'. [Check Google Flights]('+link+').',sources:[liveFlight]};
     const backups=await pool(alternateFlightPages(topic),2,async hit=>{
-      const p=await readPageIsolated(hit.url,o.signal,/\$\d/).catch(()=>null);
+      const p=await readPageIsolated(hit.url,o.signal,/\$\d/,topic).catch(()=>null);
       const view=p && !isBlockedPage(p) && new URL(p.url).origin===new URL(hit.url).origin ? p.flightView : undefined;
       o.log('action','Flight evidence: '+hit.title+' rows='+(view?.rows.length || 0)+', date='+!!view?.departure+', one way='+!!view?.oneWay);
       const quote=datedFare(topic,view);
